@@ -213,6 +213,13 @@ impl MessagingUi {
 					design::hint(ui, self.idle_timeout_status);
 				}
 			}
+			design::card_divider(ui);
+			design::switch(
+				ui,
+				"settings-instant-mobile-push",
+				Some("settings-instant-mobile-push-description"),
+				&mut self.instant_mobile_push,
+			);
 		});
 		design::group(ui, "notification-settings-tab-sounds", |ui| {
 			design::slider_row(
