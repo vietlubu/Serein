@@ -88,6 +88,7 @@ impl Settings {
 			spoiler_media_style: ui.spoiler_media_style,
 			preload_on_hover: ui.preload_on_hover,
 			auto_idle: ui.auto_idle,
+			instant_mobile_push: ui.instant_mobile_push,
 			hide_title_bar: ui.hide_title_bar,
 			hide_window_decorations: ui.hide_window_decorations,
 			custom_title_bar: ui.custom_title_bar,
@@ -161,6 +162,7 @@ impl Settings {
 		ui.spoiler_media_style = value.spoiler_media_style;
 		ui.preload_on_hover = value.preload_on_hover;
 		ui.auto_idle = value.auto_idle;
+		ui.instant_mobile_push = value.instant_mobile_push;
 		ui.hide_title_bar = value.hide_title_bar;
 		ui.hide_window_decorations = value.hide_window_decorations;
 		ui.custom_title_bar = value.custom_title_bar;
