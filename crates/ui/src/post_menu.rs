@@ -29,6 +29,10 @@ struct Editor {
 #[derive(Default)]
 pub(super) struct PostMenu {
 	pub shortcut_requested: Option<crate::shortcuts::Intent>,
+	/// The thread whose "Open in Full View" was chosen.
+	pub full_view_requested: Option<Id>,
+	/// The thread whose Search (false) or Pins (true) was chosen.
+	pub search_requested: Option<(Id, bool)>,
 	requested: Option<(Id, Intent)>,
 	load: Option<Id>,
 	opened: Option<egui::Id>,
@@ -677,6 +681,13 @@ fn tags_menu(ui: &mut egui::Ui, state: &State, post: Id, available: bool) -> Opt
 			}
 		});
 	picked
+}
+
+fn frame(ctx: &egui::Context) -> egui::Frame {
+	egui::Frame::popup(&ctx.style_of(ctx.theme()))
+		.fill(design::palette_for(ctx).chat)
+		.inner_margin(8)
+		.corner_radius(8)
 }
 
 /// "Post" inside a forum, "Thread" anywhere else; both use the same bounded channel actions.
