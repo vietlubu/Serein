@@ -58,7 +58,7 @@ struct Dialog {
 
 #[derive(Default)]
 pub(super) struct ChannelMenu {
-	posts: crate::post_menu::PostMenu,
+	pub(super) posts: crate::post_menu::PostMenu,
 	pub invite_requested: Option<(Id, Id)>,
 	/// Browse Channels was chosen for this server.
 	pub browse_requested: Option<Id>,
