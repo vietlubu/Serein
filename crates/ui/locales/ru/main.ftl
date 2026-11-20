@@ -3944,23 +3944,13 @@ theme-editor-toolbar-working = Выполняется…
 
 ## crates/ui/src/thread_create.rs
 # Context: show
-thread-create-show-cancel = Отмена
-# Context: show
-thread-create-show-create = Создать
-# Context: show
-thread-create-show-create-thread = Создать ветку
+thread-create-new-thread = Новая ветка
 # Context: show
 thread-create-show-enter-a-message-to-start-the-conversation = Введите сообщение, чтобы начать разговор!
-# Context: show
-thread-create-show-everyone-who-can-see-this-channel-can-see-the-thread = Все, кто видит этот канал, могут видеть ветку.
-# Context: show
-thread-create-show-message = Сообщение
 # Context: show
 thread-create-show-private-hint = Видят только приглашённые вами участники и модераторы
 # Context: show
 thread-create-show-private-thread = Приватная ветка
-# Context: show
-thread-create-show-the-selected-message-starts-the-thread-everyone-who-can-see = Выбранное сообщение станет началом ветки. Все, кто видит этот канал, могут видеть ветку.
 # Context: show
 thread-create-show-thread-name = Название ветки
 
