@@ -51,6 +51,7 @@ pub mod server_roles;
 pub mod server_settings;
 pub mod slowmode;
 pub mod startup_cache;
+pub mod summary;
 pub mod thread_pane;
 pub mod thread_previews;
 mod thread_starter;
@@ -243,6 +244,12 @@ pub enum Command {
 	/// The newest messages of the peeked thread.
 	ThreadPane {
 		thread: Id,
+		request: u64,
+	},
+	/// `/summary`: the newest `count` messages (≤ summary::MAX_COUNT) of one conversation.
+	SummaryHistory {
+		channel: Id,
+		count: u16,
 		request: u64,
 	},
 	Gifs {
@@ -638,6 +645,11 @@ pub enum Event {
 		request: u64,
 		result: Result<Vec<Message>, auth::Failure>,
 	},
+	SummaryHistory {
+		channel: Id,
+		request: u64,
+		result: Result<Vec<Message>, auth::Failure>,
+	},
 	ForumSummaries {
 		request: u64,
 		results: Vec<(Id, Result<model::forum::Summary, auth::Failure>)>,
@@ -924,6 +936,7 @@ pub struct State {
 	pub archived_thread: Option<Id>,
 	pub thread_starter: thread_starter::Starter,
 	pub thread_pane: thread_pane::Pane,
+	pub summary: summary::Summary,
 	pub thread_previews: thread_previews::Previews,
 	pub message_requests: message_requests::Previews,
 	pub search: Option<search::SearchView>,
@@ -1212,6 +1225,7 @@ impl Default for State {
 			archived_thread: None,
 			thread_starter: Default::default(),
 			thread_pane: Default::default(),
+			summary: Default::default(),
 			thread_previews: Default::default(),
 			message_requests: Default::default(),
 			search: None,
@@ -1662,6 +1676,7 @@ impl State {
 		self.clear_search();
 		self.reset_thread_starter();
 		self.close_thread_pane();
+		self.cancel_summary();
 		self.search_target = None;
 		self.restore_scroll = false;
 		self.start_jump = false;
@@ -2800,6 +2815,13 @@ impl State {
 			self.apply_thread_pane(thread, request, Err(auth::Failure::Capacity));
 			return;
 		}
+		if let Command::SummaryHistory {
+			channel, request, ..
+		} = command
+		{
+			self.apply_summary_history(channel, request, Err(auth::Failure::Capacity));
+			return;
+		}
 		if let Command::ForumSummaries { channels, request } = command {
 			self.apply_forum_summaries(
 				request,
@@ -3529,6 +3551,14 @@ impl State {
 				result,
 			} => {
 				self.apply_thread_pane(thread, request, result);
+				Ok(())
+			}
+			Event::SummaryHistory {
+				channel,
+				request,
+				result,
+			} => {
+				self.apply_summary_history(channel, request, result);
 				Ok(())
 			}
 			Event::ForumSummaries { request, results } => {
@@ -5262,10 +5292,12 @@ impl Event {
 							.as_ref()
 							.map_or(0, |messages| messages.iter().map(Message::bytes).sum())
 				}
-				Self::ThreadPane { result, .. } => result.as_ref().map_or(0, |messages| {
-					messages.capacity() * size_of::<Message>()
-						+ messages.iter().map(Message::bytes).sum::<usize>()
-				}),
+				Self::ThreadPane { result, .. } | Self::SummaryHistory { result, .. } => {
+					result.as_ref().map_or(0, |messages| {
+						messages.capacity() * size_of::<Message>()
+							+ messages.iter().map(Message::bytes).sum::<usize>()
+					})
+				}
 				Self::ForumSummaries { results, .. } => {
 					results.capacity()
 						* size_of::<(Id, Result<model::forum::Summary, auth::Failure>)>()
