@@ -795,11 +795,11 @@ impl Picker {
 		let Some(channel) = state.message(message).map(|m| m.channel) else {
 			self.open = false;
 			return;
-		}
+		};
 		// Reuse the trigger's live registration when it is still rendered (the inline
 		// add-reaction pill stays up while the popout is open); re-registering it at the
 		// saved anchor would snap its hit area, and the popout anchor, back to where the
-		// row was when the pill was clicked after a scroll.;
+		// row was when the pill was clicked after a scroll.
 		let trigger = ui
 			.ctx()
 			.read_response(trigger_id)
