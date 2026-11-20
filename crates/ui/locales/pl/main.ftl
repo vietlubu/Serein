@@ -3882,23 +3882,13 @@ theme-editor-toolbar-working = Przetwarzanie…
 
 ## crates/ui/src/thread_create.rs
 # Context: show
-thread-create-show-cancel = Anuluj
-# Context: show
-thread-create-show-create = Utwórz
-# Context: show
-thread-create-show-create-thread = Utwórz wątek
+thread-create-new-thread = Nowy wątek
 # Context: show
 thread-create-show-enter-a-message-to-start-the-conversation = Wpisz wiadomość, aby rozpocząć rozmowę!
-# Context: show
-thread-create-show-everyone-who-can-see-this-channel-can-see-the-thread = Wątek zobaczą wszystkie osoby z dostępem do tego kanału.
-# Context: show
-thread-create-show-message = Wiadomość
 # Context: show
 thread-create-show-private-hint = Widzą go tylko zaproszone osoby i moderatorzy
 # Context: show
 thread-create-show-private-thread = Prywatny wątek
-# Context: show
-thread-create-show-the-selected-message-starts-the-thread-everyone-who-can-see = Wybrana wiadomość rozpocznie wątek. Wątek zobaczą wszystkie osoby z dostępem do tego kanału.
 # Context: show
 thread-create-show-thread-name = Nazwa wątku
 
