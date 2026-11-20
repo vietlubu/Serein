@@ -217,7 +217,7 @@ mod user_menu;
 mod verification;
 pub use verification::webview_error;
 mod voice;
-use client_core::{Command, MAX_DRAFT_BYTES, NavStep, State};
+use client_core::{Command, MAX_DRAFT_BYTES, State};
 use egui::{RichText, TextEdit};
 use model::{Freshness, Id};
 pub use verification::VerificationUi;
@@ -451,6 +451,8 @@ pub struct MessagingUi {
 	channel_list_view: Option<(egui::Rect, f32)>,
 	/// The channel-list row being dragged, as it looked when it was picked up.
 	lifted_row: Option<drag::Lifted>,
+	/// History navigation's destination, revealed and flashed by the channel list.
+	nav_reveal: Option<categories::NavReveal>,
 	channel_move: Option<(Id, client_core::channel_actions::Action)>,
 	search: search::SearchUi,
 	settings: settings::Settings,
@@ -2428,14 +2430,18 @@ impl MessagingUi {
 			if back {
 				let _ = self.server_settings.navigate_away(state);
 			}
-		} else if let Some(NavStep {
-			command: Some(command),
-		}) = if back {
+		} else if let Some(step) = if back {
 			state.navigate_back()
 		} else {
 			state.navigate_forward()
 		} {
-			commands.push(command);
+			if let Some(command) = step.command {
+				commands.push(command);
+			}
+			self.nav_reveal = state.selected.map(|channel| categories::NavReveal {
+				channel,
+				since: None,
+			});
 		}
 	}
 	/// `surface` is what the list sits on; presence rings and chips cut out to it.
@@ -3622,6 +3628,40 @@ impl MessagingUi {
 					}
 				}
 				Some(c) => {
+					let parent = (self.split.pair().is_none() && matches!(c.kind, 10..=12))
+						.then_some(c.parent_id)
+						.flatten()
+						.and_then(|id| state.channel(id))
+						.map(|parent| {
+							(
+								parent.id,
+								parent.kind,
+								state.conversation_name(parent).to_owned(),
+							)
+						});
+					if let Some((parent, kind, name)) = parent {
+						icons::inline(ui, header_icon(kind), 22.0, colors.muted);
+						let max = (ui.available_width() * 0.3).min(240.0);
+						let response = ui
+							.scope(|ui| {
+								ui.set_max_width(max);
+								ui.add(
+									egui::Label::new(
+										design::semibold(ui, name, 16.0).color(colors.muted),
+									)
+									.truncate()
+									.sense(egui::Sense::click()),
+								)
+							})
+							.inner
+							.on_hover_cursor(egui::CursorIcon::PointingHand);
+						if response.clicked()
+							&& let Some(command) = state.select(parent)
+						{
+							commands.push(command);
+						}
+						icons::inline(ui, icons::Icon::ChevronRight, 16.0, colors.muted);
+					}
 					let locked = c.is_guild_voice() && voice::voice_channel_locked(state, c);
 					let icon = match c.kind {
 						_ if locked => icons::Icon::Lock,
@@ -14876,6 +14916,15 @@ pub fn debug_pr565(mut state: State, mut user: model::User) {
 	println!(
 		"Profile avatar navigation, connections, username fallback, GIF retry and Markdown checks passed."
 	);
+}
+fn header_icon(kind: u8) -> icons::Icon {
+	match kind {
+		2 => icons::Icon::Speaker,
+		5 | 13 => icons::Icon::Megaphone,
+		15 | 16 => icons::Icon::Forum,
+		10..=12 => icons::Icon::Thread,
+		_ => icons::Icon::Hash,
+	}
 }
 
 #[cfg(all(debug_assertions, feature = "demo"))]
