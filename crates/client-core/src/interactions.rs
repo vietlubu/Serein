@@ -365,6 +365,7 @@ impl State {
 	}
 	pub fn dismiss_ephemeral(&mut self, id: Id) {
 		self.interactions.ephemeral.retain(|m| m.id != id);
+		self.dismiss_summary_reply(id);
 	}
 	/// Adds a message only this device shows to the selected conversation, authored by the
 	/// signed-in user and dismissible like a private command reply (a plugin's message
