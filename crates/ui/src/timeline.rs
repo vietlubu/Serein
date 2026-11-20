@@ -1736,7 +1736,7 @@ fn queue_missing_channel_reference(
 }
 /// An 18 px reply or command line led by the spine; `horizontal` would take the
 /// theme's taller control height and push the author line down.
-fn reference_row(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
+pub(crate) fn reference_row(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
 	let colors = crate::design::palette(ui);
 	ui.allocate_ui_with_layout(
 		egui::vec2(ui.available_width(), 18.0),
@@ -2064,7 +2064,7 @@ fn divider(
 	ui.add_space(if compact { 2.0 } else { 4.0 });
 }
 /// A hover-bar reaction: its emoji, whether the reader already reacted, and whether it toggles now.
-fn quick_reaction(
+pub(crate) fn quick_reaction(
 	state: &State,
 	message: &Message,
 	text: &str,
@@ -2082,20 +2082,24 @@ fn quick_reaction(
 		&& state.can_react(message.id, Some(&emoji), !reacted);
 	(emoji, reacted, enabled)
 }
-fn action_button(ui: &mut egui::Ui, icon: crate::icons::Icon, label: &str) -> egui::Response {
+pub(crate) fn action_button(
+	ui: &mut egui::Ui,
+	icon: crate::icons::Icon,
+	label: &str,
+) -> egui::Response {
 	crate::icons::button_immediate(ui, icon, 28.0, label)
 }
 
 /// Whether Translate has text to send. The URL itself is built only when Translate is
 /// clicked, so hovering a message never serializes its text.
-fn translatable(message: &Message) -> bool {
+pub(crate) fn translatable(message: &Message) -> bool {
 	!crate::i18n::message_text(message).trim().is_empty()
 }
 
 /// Uses the existing reviewed external-link flow; no message text leaves Serein silently.
 /// Very large messages are bounded before constructing a browser URL; the flag is true when
 /// only the start of the text fits, so the confirmation can say so.
-fn translation_url(message: &Message) -> Option<(String, bool)> {
+pub(crate) fn translation_url(message: &Message) -> Option<(String, bool)> {
 	fn candidate(text: &str) -> Option<String> {
 		let mut url = url::Url::parse("https://translate.google.com/").ok()?;
 		url.query_pairs_mut()
