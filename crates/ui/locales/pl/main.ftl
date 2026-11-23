@@ -1781,8 +1781,6 @@ markdown-confirm-external-link-never-ask = Nie pytaj ponownie
 # Context: confirm_external_link
 markdown-confirm-external-link-open-in-browser = Otwórz w przeglądarce
 # Context: confirm_external_link
-markdown-confirm-external-link-only-the-start-fits = Link zawiera tylko początek wiadomości. Reszta nie zostanie wysłana. Link otworzy się w domyślnej przeglądarce.
-# Context: confirm_external_link
 markdown-confirm-external-link-this-destination-opens-in-your-default-browser = Link otworzy się w domyślnej przeglądarce.
 # Context: show_emoji
 markdown-show-emoji-copy-emoji = Skopiuj emoji
