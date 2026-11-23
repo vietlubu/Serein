@@ -1800,8 +1800,6 @@ markdown-confirm-external-link-open-external-link = Открыть внешню�
 # Context: confirm_external_link
 markdown-confirm-external-link-open-in-browser = Открыть в браузере
 # Context: confirm_external_link
-markdown-confirm-external-link-only-the-start-fits = В ссылку помещается только начало этого сообщения; остальное не отправляется. Ссылка откроется в браузере по умолчанию.
-# Context: confirm_external_link
 markdown-confirm-external-link-this-destination-opens-in-your-default-browser = Ссылка откроется в браузере по умолчанию.
 # Context: show_emoji
 markdown-show-emoji-copy-emoji = Копировать эмодзи
