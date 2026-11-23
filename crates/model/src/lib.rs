@@ -36,6 +36,7 @@ pub mod server_invites;
 pub mod server_roles;
 pub mod server_settings;
 pub mod server_tools;
+pub mod translation;
 pub use reading_preferences::{ReadingPreferences, SpoilerMediaStyle, TextSizes};
 mod composer_tweaks;
 mod reduce_motion;
