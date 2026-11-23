@@ -29,6 +29,7 @@ pub mod startup;
 pub mod system_theme;
 #[cfg(target_os = "macos")]
 pub mod translocation;
+pub mod translation_key;
 pub mod tray;
 pub mod video;
 pub mod vulkan_drivers;
