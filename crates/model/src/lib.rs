@@ -25,6 +25,7 @@ pub use network_bypass::{NetworkBypass, NetworkBypassMode};
 mod time_format;
 pub use time_format::TimeFormat;
 pub mod guild_folders;
+pub mod inbox;
 pub mod message_options;
 pub mod permissions;
 mod reading_preferences;
