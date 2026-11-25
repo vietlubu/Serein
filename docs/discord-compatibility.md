@@ -28,6 +28,27 @@ response and Gateway update remain authoritative.
 - **Audio/video enforcement.** Joining a Stage starts suppressed in the audience while keeping the user's mute preference separate from suppression. While listen-only (`suppressed == true` or a pending invitation `suppressed == false && request_to_speak == true`), `can_speak`, `can_camera`, `has_stream_access`, and desktop `microphone_muted` strictly block microphone transmission, camera activation, and screen sharing; returning to Audience immediately turns local camera off.
 - **Transport-only encryption fallback.** When Discord negotiates `dave_protocol_version: 0` on an eligible guild Stage session (unverified across live Stage deployments; established only by synthetic fixtures), media runs over mandatory `aead_xchacha20_poly1305_rtpsize` transport encryption without DAVE end-to-end encryption. For Stage voice/camera and Stage Go Live streams, Serein still advertises `max_dave_protocol_version: 1` and uses DAVE v1 automatically if Discord enables it, while accepting `dave_protocol_version: 0` on Stage channels only (skipping MLS key packages and DAVE waiting, hiding the E2EE privacy code, and preserving bounded speaker/video caps). Non-Stage calls and streams remain fail-closed on DAVE v1.
 
+## Inbox: unread, mentions, bookmarks and reminders (November 25, 2026)
+
+The header tray opens an Inbox popout. Its routes were observed by the owner in Discord's web
+client; all are **unofficial** user routes and **unverified** in Serein:
+
+- Mentions: `GET /users/@me/mentions?limit=25&roles=true&everyone=true[&before={id}]`; ids must
+  descend and advance past the cursor. Mark as read sends `DELETE /users/@me/mentions/{id}`,
+  taken from docs.discord.food and not captured by the owner.
+- Bookmarks: `GET /users/@me/saved-messages/bookmarks?limit=25`; older pages send the last
+  `saved_at` (RFC3339) as `before`, a guess the owner approved. A page that does not advance is
+  an error, not a loop.
+- Reminders: `GET /users/@me/saved-messages?bookmark_ids=true`, unpaginated, at most 100.
+- Save, reminder and edit: `PUT /users/@me/saved-messages/{channel}/{message}` with
+  `source` and an optional millisecond `due_at`; remove/complete is `DELETE` on that path.
+- Unread previews: `GET /channels/{channel}/messages?limit=30&around={read marker}` for the
+  bounded unread conversations already known to the session, one at a time as cards scroll in.
+
+Saved messages whose message is `null` (deleted) are hidden. Bookmarks may need Nitro; Serein
+does not gate them and shows Discord's failure. Each page and all held previews are bounded to
+2 MiB. Synthetic tests only; no live account was used.
+
 ## Saved startup copy (December 4, 2026)
 
 **Unofficial; recorded official-client traffic and offline checks only. Serein has not been
@@ -48,6 +69,7 @@ sending an empty `guild_versions` and a fresh Identify on every launch.
   client also identifies from its early fast-connect script before its main bundle loads.
   READY still decides the account; the hint never checks it.
 
+## Composer spell checking (November 10, 2026)
 
 Discord's desktop client inherits Chromium's spell checker. It underlines misspelled words,
 and the text menu offers corrections, "Add to Dictionary", a switch and the checked
