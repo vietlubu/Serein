@@ -152,6 +152,11 @@ pub struct TimelineView {
 	pub(super) quick_reaction_used: Option<&'static str>,
 	/// Requested pin change: channel, message, pinned.
 	pub(super) pin_request: Option<(Id, Id, bool)>,
+	/// Requested bookmark or reminder: channel, message, reminder due in Unix ns (`None`
+	/// bookmarks).
+	pub(super) save_request: Option<(Id, Id, Option<i128>)>,
+	/// Create Reminder > Custom… chosen: channel, message.
+	pub(super) reminder_custom: Option<(Id, Id)>,
 	/// Requested new thread: parent channel and the message that starts it.
 	pub(super) thread_request: Option<(Id, Id)>,
 	/// A thread to peek (thread, the row it was opened from).
