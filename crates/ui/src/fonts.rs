@@ -424,9 +424,9 @@ const MATH: &[u8] = include_bytes!("../../../assets/fonts/NotoSansMath-Regular.o
 /// Arabic and Math faces all lack that scalar, so without this fallback egui
 /// paints Inter's `.notdef` (a stack of horizontal bars) wherever it appears.
 const SYMBOLS: &[u8] = include_bytes!("../../../assets/fonts/NotoSansSymbols2-Regular.ttf");
-const INTER: &[u8] = include_bytes!("../../../assets/fonts/Inter-Regular.ttf");
+pub const INTER: &[u8] = include_bytes!("../../../assets/fonts/Inter-Regular.ttf");
 const INTER_MEDIUM: &[u8] = include_bytes!("../../../assets/fonts/Inter-Medium.ttf");
-const INTER_SEMIBOLD: &[u8] = include_bytes!("../../../assets/fonts/Inter-SemiBold.ttf");
+pub const INTER_SEMIBOLD: &[u8] = include_bytes!("../../../assets/fonts/Inter-SemiBold.ttf");
 
 /// Discord display-name fonts by `display_name_styles.font_id`. Each is installed the first time
 /// a styled name needs it, so sessions with name styles off never parse them. Néo-Castel (7) is
