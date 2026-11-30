@@ -352,6 +352,14 @@ attachments-viewer-size = Velikost
 attachments-viewer-copy-attachment-id = Kopírovat ID přílohy
 # Context: viewer
 attachments-viewer-scroll-to-zoom-drag-to-pan-double-click-to-reset = Posunutím zvětšíte · Přetažením posunete · Dvojitým kliknutím resetujete
+attachments-preview-button-preview = Náhled
+attachments-preview-button-hover = Zobrazit text souboru zde bez uložení
+text-preview-viewer-loading = Načítání náhledu…
+text-preview-viewer-rendered = Vykreslené
+text-preview-viewer-source = Zdroj
+text-preview-viewer-truncated = Formátován je jen začátek dokumentu. Celý text zobrazíte v režimu Zdroj.
+text-preview-viewer-diagram-failed = Diagram nelze vykreslit
+text-preview-viewer-image = obrázek
 
 ## crates/ui/src/audio.rs
 # Context: show
