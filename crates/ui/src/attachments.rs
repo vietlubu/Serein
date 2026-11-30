@@ -45,7 +45,9 @@ pub fn file_kind(filename: &str, content_type: Option<&str>) -> FileKind {
 		"zip" | "7z" | "rar" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "zst" => {
 			return FileKind::Archive;
 		}
-		"txt" | "md" | "rtf" | "log" | "csv" | "doc" | "docx" | "odt" => return FileKind::Text,
+		"txt" | "md" | "markdown" | "rtf" | "log" | "csv" | "doc" | "docx" | "odt" => {
+			return FileKind::Text;
+		}
 		"rs" | "py" | "js" | "ts" | "tsx" | "jsx" | "json" | "toml" | "yaml" | "yml" | "html"
 		| "css" | "c" | "h" | "cpp" | "hpp" | "java" | "kt" | "swift" | "go" | "rb" | "sh"
 		| "xml" | "sql" => return FileKind::Code,
@@ -437,7 +439,18 @@ fn file_card(
 				icons::inline(ui, kind.icon(), 32.0, kind.tint(&colors));
 				ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
 					ui.spacing_mut().item_spacing.x = 6.0;
-					let download = download_button(ui, attachment, download, demo);
+					let save = download_button(ui, attachment, download, demo);
+					if crate::text_preview::previewable(attachment) {
+						let preview = ui
+							.button(crate::i18n::translate("attachments-preview-button-preview"))
+							.on_hover_text(crate::i18n::translate(
+								"attachments-preview-button-hover",
+							));
+						if preview.clicked() {
+							download.preview.open(attachment);
+						}
+						surface.keep(&preview);
+					}
 					ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
 						ui.vertical(|ui| {
 							ui.spacing_mut().item_spacing.y = 0.0;
@@ -461,7 +474,7 @@ fn file_card(
 							}
 						});
 					});
-					surface.keep(&download);
+					surface.keep(&save);
 				});
 			});
 		});
@@ -711,6 +724,7 @@ pub struct DownloadUi {
 	pub dismiss_requested: bool,
 	pub active: bool,
 	pub status: String,
+	pub preview: crate::text_preview::TextPreviewUi,
 }
 pub(super) fn media_context_menu(
 	response: &egui::Response,
@@ -1071,7 +1085,7 @@ pub(crate) fn texture_viewer(
 }
 
 /// Dark rounded surface behind the viewer's toolbar group and its separate close control.
-fn toolbar_surface(ui: &egui::Ui, rect: Rect) {
+pub(crate) fn toolbar_surface(ui: &egui::Ui, rect: Rect) {
 	ui.painter().rect(
 		rect,
 		8,
@@ -1081,7 +1095,7 @@ fn toolbar_surface(ui: &egui::Ui, rect: Rect) {
 	);
 }
 
-fn toolbar_button(ui: &mut egui::Ui, icon: Icon, label: &str) -> egui::Response {
+pub(crate) fn toolbar_button(ui: &mut egui::Ui, icon: Icon, label: &str) -> egui::Response {
 	let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(32.0), Sense::click());
 	let enabled = ui.is_enabled();
 	let hot = enabled && (response.hovered() || response.has_focus());

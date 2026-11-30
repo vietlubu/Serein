@@ -46,6 +46,7 @@ mod pointer;
 mod polls_demo;
 #[cfg(feature = "demo")]
 mod post_menu_demo;
+mod previews;
 mod proxy_auth;
 mod reading_settings;
 mod registered_games;
@@ -1107,6 +1108,7 @@ struct Desktop {
 	rpc_invite_seen: u64,
 	pointer: pointer::Pointer,
 	downloads: downloads::Downloads,
+	previews: previews::Previews,
 	audio: audio::Audio,
 	/// Whether the last ui pass found the playing audio's card in the timeline. Only
 	/// that audio is revalidated against the timeline; search and pin cards play
@@ -2826,6 +2828,7 @@ impl Desktop {
 			rpc_invite_seen: 0,
 			pointer: pointer::Pointer::default(),
 			downloads: downloads::Downloads::default(),
+			previews: previews::Previews::default(),
 			audio: audio::Audio::default(),
 			audio_in_timeline: false,
 			video: video::Video::default(),
@@ -7406,6 +7409,8 @@ impl eframe::App for Desktop {
 		}
 		if self.state.user.is_none() {
 			self.downloads.cancel();
+			self.previews.cancel();
+			self.messaging.downloads().preview.close();
 		}
 
 		let download_status = match self.downloads.poll() {
@@ -7421,6 +7426,9 @@ impl eframe::App for Desktop {
 		};
 		self.messaging.downloads().active = self.downloads.is_active();
 		self.messaging.downloads().status = download_status;
+		if let Some((id, result)) = self.previews.poll() {
+			self.messaging.downloads().preview.finish(id, result);
+		}
 		if close_requested && self.extensions.cleanup_pending() {
 			self.extension_close_pending = true;
 			ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -7880,6 +7888,24 @@ impl eframe::App for Desktop {
 					self.window.clone(),
 				) {
 				self.state.status = error;
+			}
+			if !self.state.demo && self.state.auth != AuthState::Authenticated {
+				self.previews.cancel();
+				self.messaging.downloads().preview.close();
+			}
+			if std::mem::take(&mut self.messaging.downloads().preview.cancel_requested) {
+				self.previews.cancel();
+			}
+			if let Some(attachment) = self.messaging.downloads().preview.request.take() {
+				let id = attachment.id;
+				if let Err(error) = self.previews.start(
+					attachment,
+					self.runtime.handle(),
+					&ctx,
+					self.fixture_only || self.state.demo,
+				) {
+					self.messaging.downloads().preview.finish(id, Err(error));
+				}
 			}
 
 			if let Some(scope) = self.messaging.take_profile_picture_request() {
