@@ -362,6 +362,14 @@ attachments-viewer-size = Kích thước
 attachments-viewer-copy-attachment-id = Sao chép ID đính kèm
 # Context: viewer
 attachments-viewer-scroll-to-zoom-drag-to-pan-double-click-to-reset = Cuộn để thu phóng · Kéo để xoay · Nhấp đúp để đặt lại
+attachments-preview-button-preview = Xem trước
+attachments-preview-button-hover = Xem nội dung tệp ngay tại đây, không cần lưu
+text-preview-viewer-loading = Đang tải bản xem trước…
+text-preview-viewer-rendered = Đã định dạng
+text-preview-viewer-source = Mã nguồn
+text-preview-viewer-truncated = Chỉ phần đầu tài liệu được định dạng. Chuyển sang Mã nguồn để đọc toàn bộ.
+text-preview-viewer-diagram-failed = Không thể hiển thị sơ đồ
+text-preview-viewer-image = hình ảnh
 
 ## crates/ui/src/audio.rs
 # Context: show

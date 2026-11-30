@@ -362,6 +362,14 @@ attachments-viewer-size = 크기
 attachments-viewer-copy-attachment-id = 첨부 파일 ID 복사
 # Context: viewer
 attachments-viewer-scroll-to-zoom-drag-to-pan-double-click-to-reset = 스크롤로 확대/축소 · 드래그로 이동 · 두 번 클릭해 초기화
+attachments-preview-button-preview = 미리 보기
+attachments-preview-button-hover = 저장하지 않고 여기에서 파일 내용을 봅니다
+text-preview-viewer-loading = 미리 보기를 불러오는 중…
+text-preview-viewer-rendered = 서식 적용
+text-preview-viewer-source = 소스
+text-preview-viewer-truncated = 문서 앞부분만 서식이 적용됩니다. 전체를 보려면 소스로 전환하세요.
+text-preview-viewer-diagram-failed = 다이어그램을 렌더링할 수 없습니다
+text-preview-viewer-image = 이미지
 
 ## crates/ui/src/audio.rs
 # Context: show

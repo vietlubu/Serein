@@ -362,6 +362,14 @@ attachments-viewer-size = Size
 attachments-viewer-copy-attachment-id = Copy Attachment ID
 # Context: viewer
 attachments-viewer-scroll-to-zoom-drag-to-pan-double-click-to-reset = Scroll to zoom · Drag to pan · Double-click to reset
+attachments-preview-button-preview = Preview
+attachments-preview-button-hover = Show this file's text here without saving it
+text-preview-viewer-loading = Loading preview…
+text-preview-viewer-rendered = Rendered
+text-preview-viewer-source = Source
+text-preview-viewer-truncated = Only the beginning of this document is formatted. Switch to Source to read all of it.
+text-preview-viewer-diagram-failed = Diagram could not be rendered
+text-preview-viewer-image = image
 
 ## crates/ui/src/audio.rs
 # Context: show

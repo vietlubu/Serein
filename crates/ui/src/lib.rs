@@ -95,6 +95,7 @@ mod rtl;
 mod slash_builtin;
 mod slash_commands;
 mod stickers;
+pub mod text_preview;
 mod timestamp_picker;
 /// Synthetic global profile used exclusively by the desktop's offline command adapter.
 #[cfg(any(test, feature = "demo"))]
@@ -7744,6 +7745,12 @@ impl MessagingUi {
 		{
 			self.profile_image = None;
 		}
+		text_preview::viewer(
+			ui,
+			&mut self.timeline.download,
+			&mut self.timeline.opening,
+			state.demo,
+		);
 
 		self.reconcile_edit(state);
 		if self.deleting.is_some_and(|(channel, message)| {
