@@ -1732,8 +1732,9 @@ impl SearchUi {
 				extensions::Placement::Top,
 			));
 			// The selection Copy is offered only for a selection made in this result's text.
+			let selected = crate::select::has_selection_in(ui.ctx(), response.rect);
 			if readable
-				&& crate::select::has_selection_in(ui.ctx(), response.rect)
+				&& crate::select::menu_copy(ui, selected)
 				&& ui
 					.button(crate::i18n::translate("timeline-message-actions-copy"))
 					.clicked()
