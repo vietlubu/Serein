@@ -68,7 +68,8 @@ fn segments(state: &State, channel: Id, now: Instant) -> Option<Vec<(String, Opt
 	}
 	let omp = state.summary_running(channel);
 	let mut names = if omp {
-		vec!["omp".to_owned()]
+		// omp has no Discord id; snowflake 0 is never a member, so it keeps the default strong color.
+		vec![("omp".to_owned(), Id(0))]
 	} else {
 		Vec::new()
 	};
