@@ -1231,6 +1231,7 @@ impl ThreadPaneUi {
 				avatars,
 				&mut self.opening,
 				&mut timeline.download,
+				&mut timeline.audio,
 				profile,
 				state,
 				design::MessageCardSurface::Opaque,
