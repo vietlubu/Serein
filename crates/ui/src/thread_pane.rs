@@ -1015,15 +1015,7 @@ impl ThreadPaneUi {
 		toolbar.spacing_mut().item_spacing = egui::vec2(2.0, 0.0);
 		toolbar.spacing_mut().button_padding = egui::vec2(4.0, 2.0);
 		toolbar.spacing_mut().interact_size.y = 28.0;
-		toolbar
-			.painter()
-			.rect_filled(toolbar_rect, 6.0, colors.raised);
-		toolbar.painter().rect_stroke(
-			toolbar_rect,
-			6.0,
-			egui::Stroke::new(1.0, colors.border),
-			egui::StrokeKind::Inside,
-		);
+		crate::timeline::toolbar_backdrop(&toolbar, toolbar_rect);
 		if react {
 			let quick = timeline
 				.quick_reactions
