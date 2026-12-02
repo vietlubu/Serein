@@ -418,6 +418,7 @@ impl State {
 			nonce: Some(LOCAL_MESSAGE_NONCE.into()),
 			reply_to: None,
 			kind: 0,
+			thread: None,
 			reply_deleted: false,
 			forwarded: false,
 			forward_origin: None,
