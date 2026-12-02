@@ -695,6 +695,22 @@ pub fn has_selection_in(ctx: &egui::Context, rect: Rect) -> bool {
 			.is_some_and(|start| rect.contains(start))
 }
 
+/// Whether a menu offers the selection's Copy, decided when the menu opens and kept while it
+/// stays open: a press inside the menu ends the selection, and the row vanishing under that
+/// press would shift the rows below it, so the release would activate the next one.
+pub(crate) fn menu_copy(ui: &egui::Ui, available: bool) -> bool {
+	let menu = ui.layer_id().id;
+	let id = menu.with("selection-copy");
+	let ctx = ui.ctx();
+	if ctx.read_response(menu).is_some()
+		&& let Some(copy) = ctx.data(|data| data.get_temp(id))
+	{
+		return copy;
+	}
+	ctx.data_mut(|data| data.insert_temp(id, available));
+	available
+}
+
 /// Wheel-like scroll for this frame, positive upwards, while a selection that began in `area`
 /// is dragged past its top or bottom edge, so the drag reaches rows out of view.
 pub fn edge_scroll(ui: &egui::Ui, area: Rect) -> f32 {
