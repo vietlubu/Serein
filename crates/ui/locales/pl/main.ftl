@@ -2018,15 +2018,9 @@ post-menu-show-delete = Usuń
 # Context: show
 post-menu-show-dismiss = Zamknij
 # Context: show
-post-menu-show-edit = Edytuj
-# Context: show
 post-menu-show-its-messages-will-be-permanently-deleted-this-cannot-be-undone = Jego wiadomości zostaną trwale usunięte. Tego nie można cofnąć.
 # Context: show
-post-menu-show-save-changes = Zapisz zmiany
-# Context: show
 post-menu-show-the-action-could-not-be-started = Nie udało się rozpocząć operacji.
-# Context: show
-post-menu-show-title = · tytuł
 # Context: show
 post-menu-show-you-no-longer-have-permission-to-change-this-conversation = Nie masz już uprawnień do zmiany tej rozmowy.
 

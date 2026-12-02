@@ -2089,15 +2089,9 @@ post-menu-show-delete = 删除
 # Context: show
 post-menu-show-dismiss = 关闭
 # Context: show
-post-menu-show-edit = 编辑
-# Context: show
 post-menu-show-its-messages-will-be-permanently-deleted-this-cannot-be-undone = 里面的消息将被永久删除，无法复原。
 # Context: show
-post-menu-show-save-changes = 保存变更
-# Context: show
 post-menu-show-the-action-could-not-be-started = 无法开始这个操作。
-# Context: show
-post-menu-show-title = 标题
 # Context: show
 post-menu-show-you-no-longer-have-permission-to-change-this-conversation = 你已没有权限变更这个对话。
 
