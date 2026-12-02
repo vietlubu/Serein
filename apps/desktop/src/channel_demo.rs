@@ -57,12 +57,14 @@ pub fn execute(
 			| Action::PostArchive(_)
 			| Action::PostLock(_)
 			| Action::PostRename(_)
+			| Action::PostEdit { .. }
 			| Action::PostPin(_)
 			| Action::PostMute(_)
 			| Action::PostNotifications(_)) => {
 				let mut details = state.post_details(channel).copied().unwrap_or(PostDetails {
 					owner: state.user.as_ref().map(|u| u.id),
 					level: 3,
+					hide_after: 1440,
 					..PostDetails::default()
 				});
 				let mut updated = source.clone();
@@ -71,6 +73,12 @@ pub fn execute(
 					Action::PostArchive(value) => details.archived = value,
 					Action::PostLock(value) => details.locked = value,
 					Action::PostRename(value) => updated.name = value,
+					Action::PostEdit { after, .. } => {
+						updated.name = after.name;
+						updated.slowmode = after.slowmode as u16; // valid() bounds it to 21600
+						details.hide_after = after.hide_after;
+						details.spoiler = after.spoiler;
+					}
 					Action::PostPin(value) => details.pinned = value,
 					Action::PostNotifications(value) => details.level = value,
 					Action::PostMute(value) => {

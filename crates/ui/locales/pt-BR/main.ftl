@@ -2080,15 +2080,9 @@ post-menu-show-delete = Excluir
 # Context: show
 post-menu-show-dismiss = Dispensar
 # Context: show
-post-menu-show-edit = Editar
-# Context: show
 post-menu-show-its-messages-will-be-permanently-deleted-this-cannot-be-undone = Suas mensagens serão excluídas permanentemente. Isto não pode ser desfeito.
 # Context: show
-post-menu-show-save-changes = Salvar alterações
-# Context: show
 post-menu-show-the-action-could-not-be-started = A ação não pôde ser iniciada.
-# Context: show
-post-menu-show-title = título
 # Context: show
 post-menu-show-you-no-longer-have-permission-to-change-this-conversation = Você não tem mais permissão para alterar esta conversa.
 
