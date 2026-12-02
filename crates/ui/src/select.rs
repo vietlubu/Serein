@@ -699,15 +699,18 @@ pub fn has_selection_in(ctx: &egui::Context, rect: Rect) -> bool {
 /// press would shift the rows below it, so the release would activate the next one.
 pub(crate) fn menu_copy(ui: &egui::Ui, available: bool) -> bool {
 	let menu = ui.layer_id().id;
-	let id = menu.with("selection-copy");
-	let ctx = ui.ctx();
-	if ctx.read_response(menu).is_some()
-		&& let Some(copy) = ctx.data(|data| data.get_temp(id))
-	{
-		return copy;
-	}
-	ctx.data_mut(|data| data.insert_temp(id, available));
-	available
+	let pass = ui.ctx().cumulative_pass_nr();
+	// One entry: only one menu is open at a time. A menu missing from the previous pass opened anew.
+	ui.data_mut(|data| {
+		let kept = data.get_temp_mut_or_insert_with(Id::unique("menu-selection-copy"), || {
+			(menu, pass, available)
+		});
+		if kept.0 != menu || kept.1 + 1 < pass {
+			*kept = (menu, pass, available);
+		}
+		kept.1 = pass;
+		kept.2
+	})
 }
 
 /// Wheel-like scroll for this frame, positive upwards, while a selection that began in `area`
