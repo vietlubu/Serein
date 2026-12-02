@@ -7505,7 +7505,11 @@ impl MessagingUi {
 		{
 			return;
 		}
-		if !keybinds::hit(ctx, &self.keybinds, model::KeybindAction::JumpToPresent) {
+		if !ctx.input_mut(|input| {
+			self.keybinds
+				.chords(model::KeybindAction::JumpToPresent)
+				.any(|chord| keybinds::consume_chord(input, chord))
+		}) {
 			return;
 		}
 		if let Some(composer) = self.composer_escape_frame
