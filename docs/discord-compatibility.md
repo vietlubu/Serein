@@ -684,6 +684,16 @@ write, which reads the forum's flags fresh, still keep the last tag in such a fo
 toggle. A read between the GET and the PATCH can still race another editor. Live behavior
 remains unverified.
 
+Edit Thread opens a full-window settings layer (thread name, slowmode, Hide After Inactivity,
+Spoiler Channel) saved with one documented
+[Modify Channel (Thread)](https://docs.discord.com/developers/resources/channel#modify-channel-json-params-thread)
+`PATCH` that sends only changed fields: `name`, `rate_limit_per_user`, `auto_archive_duration`
+and `flags` with the documented `IS_SPOILER_CHANNEL` bit (1 << 21), preserving other flags.
+Discord's own client resends the whole form; Serein does not. A thread owner without Manage
+Threads may still rename, but the other fields need Manage Threads. A field changed elsewhere
+since opening refuses the save. Synthetic tests cover the partial body and the refusal; live
+behavior remains unverified.
+
 ## Group DM calling — September 15, 2026
 
 Group conversations now share one-to-one call discovery, ringing, Answer/Decline/Join,
