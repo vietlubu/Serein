@@ -2060,15 +2060,9 @@ post-menu-show-delete = Vymazat
 # Context: show
 post-menu-show-dismiss = Zavřít
 # Context: show
-post-menu-show-edit = Upravit
-# Context: show
 post-menu-show-its-messages-will-be-permanently-deleted-this-cannot-be-undone = Jeho zprávy budou trvale smazány. Toto nelze vrátit zpět.
 # Context: show
-post-menu-show-save-changes = Uložit změny
-# Context: show
 post-menu-show-the-action-could-not-be-started = Akci nelze spustit.
-# Context: show
-post-menu-show-title = titul
 # Context: show
 post-menu-show-you-no-longer-have-permission-to-change-this-conversation = Již nemáte oprávnění tuto konverzaci měnit.
 

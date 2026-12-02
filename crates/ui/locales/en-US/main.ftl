@@ -2114,6 +2114,12 @@ post-menu-noun-action-post = Post
 post-menu-noun-post = Post
 # Context: noun
 post-menu-noun-thread = Thread
+post-menu-settings-thread-name = Thread Name
+post-menu-settings-post-name = Post Name
+post-menu-settings-slowmode-hint = Members will be restricted to sending one message per this interval, unless they have the Bypass Slowmode permission.
+post-menu-settings-hide-after-hint = Threads will not show in the channel list after being inactive for the specified duration.
+post-menu-settings-spoiler-channel = Spoiler Channel
+post-menu-settings-spoiler-channel-detail = Mark this channel as containing spoilers, so that plot twists, heavy topics or other sensitive discussions are hidden until users choose to view.
 # Context: show
 post-menu-show-cancel = Cancel
 # Context: show
@@ -2121,15 +2127,9 @@ post-menu-show-delete = Delete
 # Context: show
 post-menu-show-dismiss = Dismiss
 # Context: show
-post-menu-show-edit = Edit
-# Context: show
 post-menu-show-its-messages-will-be-permanently-deleted-this-cannot-be-undone = Its messages will be permanently deleted. This cannot be undone.
 # Context: show
-post-menu-show-save-changes = Save Changes
-# Context: show
 post-menu-show-the-action-could-not-be-started = The action could not be started.
-# Context: show
-post-menu-show-title = title
 # Context: show
 post-menu-show-you-no-longer-have-permission-to-change-this-conversation = You no longer have permission to change this conversation.
 

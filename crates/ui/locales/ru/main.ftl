@@ -2065,15 +2065,9 @@ post-menu-show-delete = Удалить
 # Context: show
 post-menu-show-dismiss = Закрыть
 # Context: show
-post-menu-show-edit = Изменить
-# Context: show
 post-menu-show-its-messages-will-be-permanently-deleted-this-cannot-be-undone = Её сообщения будут удалены навсегда. Это действие нельзя отменить.
 # Context: show
-post-menu-show-save-changes = Сохранить изменения
-# Context: show
 post-menu-show-the-action-could-not-be-started = Не удалось начать действие.
-# Context: show
-post-menu-show-title = заголовок
 # Context: show
 post-menu-show-you-no-longer-have-permission-to-change-this-conversation = У вас больше нет разрешения на изменение этого разговора.
 
