@@ -2152,11 +2152,7 @@ post-menu-show-delete = Löschen
 # Context: show
 post-menu-show-dismiss = Schließen
 # Context: show
-post-menu-show-edit = Bearbeiten
-# Context: show
 post-menu-show-its-messages-will-be-permanently-deleted-this-cannot-be-undone = Seine Nachrichten werden dauerhaft gelöscht. Dies kann nicht rückgängig gemacht werden.
-# Context: show
-post-menu-show-save-changes = Änderungen speichern
 # Context: show
 post-menu-show-the-action-could-not-be-started = Die Aktion konnte nicht gestartet werden.
 # Context: show
