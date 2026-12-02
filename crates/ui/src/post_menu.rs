@@ -2,7 +2,7 @@
 use crate::{channel_menu::row, design, dialog, shortcuts::ShortcutView, user_menu};
 use client_core::{
 	Command, State,
-	channel_actions::{Action, Mute},
+	channel_actions::{Action, Mute, PostSettings},
 };
 use model::{Channel, Id, Shortcut};
 
@@ -15,8 +15,11 @@ enum Intent {
 
 struct Editor {
 	channel: Id,
-	name: String,
+	before: PostSettings,
+	draft: PostSettings,
 	delete: bool,
+	/// Opened as the settings layer; cancelling a delete returns there.
+	settings: bool,
 	submitted: bool,
 }
 
@@ -452,13 +455,24 @@ impl PostMenu {
 					}
 				}
 				Intent::Edit | Intent::Delete => {
-					self.editor = Some(Editor {
-						channel: id,
-						name: post.name.chars().take(100).collect(),
-						delete: matches!(intent, Intent::Delete),
-						submitted: false,
-					});
-					state.clear_channel_action_result(id);
+					// Both menu rows wait for the loaded details.
+					if let Some(details) = state.post_details(id) {
+						let before = PostSettings {
+							name: post.name.clone(),
+							slowmode: u32::from(post.slowmode),
+							hide_after: details.hide_after,
+							spoiler: details.spoiler,
+						};
+						self.editor = Some(Editor {
+							channel: id,
+							draft: before.clone(),
+							before,
+							delete: matches!(intent, Intent::Delete),
+							settings: matches!(intent, Intent::Edit),
+							submitted: false,
+						});
+						state.clear_channel_action_result(id);
+					}
 				}
 			}
 		}
@@ -513,131 +527,230 @@ impl PostMenu {
 		let Some(editor) = &mut self.editor else {
 			return;
 		};
-		if state
-			.channel(editor.channel)
-			.is_none_or(|c| c.guild != guild)
-			|| (editor.submitted && state.channel_action_succeeded(editor.channel))
-		{
+		let ch = editor.channel;
+		if state.channel(ch).is_none_or(|c| c.guild != guild) {
 			self.editor = None;
 			return;
 		}
-		let allowed = if editor.delete {
-			state.can_manage_post(editor.channel)
-		} else {
-			state.can_edit_post(editor.channel)
-		};
-		let mut close = false;
-		let noun = noun(state, editor.channel);
-		let title = if editor.delete {
-			format!(
-				"{} {}?",
+		if editor.submitted && state.channel_action_succeeded(ch) {
+			if editor.delete {
+				self.editor = None;
+				return;
+			}
+			// Like Discord, a saved settings layer stays open.
+			editor.before.clone_from(&editor.draft);
+			editor.submitted = false;
+			state.clear_channel_action_result(ch);
+		}
+		let noun = noun(state, ch);
+		let pending = state.channel_action_pending();
+		let online = state.demo || state.gateway_connected;
+		if editor.delete {
+			let allowed = state.can_manage_post(ch);
+			let delete_label = format!(
+				"{} {}",
 				crate::i18n::translate("post-menu-show-delete"),
 				crate::i18n::translate_if_key(noun)
-			)
-		} else {
-			format!(
-				"{} {}",
-				crate::i18n::translate("post-menu-show-edit"),
-				crate::i18n::translate_if_key(noun)
-			)
-		};
-		let mut builder =
-			dialog::Dialog::new(("post-editor", self.generation), &title).width(420.0);
-		if editor.delete {
-			builder = builder.danger();
-		}
-		let delete_label = format!(
-			"{} {}",
-			crate::i18n::translate("post-menu-show-delete"),
-			crate::i18n::translate_if_key(noun)
-		);
-		let result = builder.show(ctx, |d| {
-			d.content(|ui| {
-				if editor.delete {
-					ui.label(format!(
-						"{} {}? {}",
-						crate::i18n::translate("post-menu-show-delete"),
-						editor.name,
-						crate::i18n::translate(
-							"post-menu-show-its-messages-will-be-permanently-deleted-this-cannot-be-undone"
-						)
-					));
-				} else {
-					let label = dialog::label(
-						ui,
-						&format!(
-							"{} {}",
-							crate::i18n::translate_if_key(noun),
-							crate::i18n::translate("post-menu-show-title")
-						),
-					);
-					dialog::input(
-						ui,
-						egui::TextEdit::singleline(&mut editor.name)
-							.align(egui::Align2::LEFT_CENTER)
-							.char_limit(100),
-					)
-					.labelled_by(label.id);
-					editor.name.shrink_to_fit();
-				}
-				if !allowed {
-					dialog::notice(
-						ui,
-						dialog::Level::Warning,
-						"post-menu-show-you-no-longer-have-permission-to-change-this-conversation",
-					);
-				}
-				if let Some(error) = state
-					.channel_action_status(editor.channel)
-					.filter(|_| !state.channel_action_succeeded(editor.channel))
-				{
-					dialog::notice(ui, dialog::Level::Error, error);
-				}
-			});
-			d.footer(|ui| {
-				ui.add_enabled_ui(
-					allowed
-						&& !state.channel_action_pending()
-						&& (state.demo || state.gateway_connected)
-						&& (editor.delete
-							|| client_core::channel_actions::valid_name(&editor.name)),
-					|ui| {
-						if dialog::action(
-							ui,
-							if editor.delete {
-								delete_label.as_str()
-							} else {
-								"post-menu-show-save-changes"
-							},
-							if editor.delete {
-								dialog::Action::Danger
-							} else {
-								dialog::Action::Primary
-							},
-						)
-						.clicked()
+			);
+			let title = format!("{delete_label}?");
+			let mut close = false;
+			let result = dialog::Dialog::new(("post-editor", self.generation), &title)
+				.width(420.0)
+				.danger()
+				.show(ctx, |d| {
+					d.content(|ui| {
+						ui.label(format!(
+							"{} {}? {}",
+							crate::i18n::translate("post-menu-show-delete"),
+							editor.before.name,
+							crate::i18n::translate(
+								"post-menu-show-its-messages-will-be-permanently-deleted-this-cannot-be-undone"
+							)
+						));
+						if !allowed {
+							dialog::notice(
+								ui,
+								dialog::Level::Warning,
+								"post-menu-show-you-no-longer-have-permission-to-change-this-conversation",
+							);
+						}
+						if let Some(error) = state
+							.channel_action_status(ch)
+							.filter(|_| !state.channel_action_succeeded(ch))
 						{
-							let action = if editor.delete {
-								Action::Delete
-							} else {
-								Action::PostRename(editor.name.clone())
-							};
-							if let Some(command) =
-								state.request_channel_action(editor.channel, action)
+							dialog::notice(ui, dialog::Level::Error, error);
+						}
+					});
+					d.footer(|ui| {
+						ui.add_enabled_ui(allowed && !pending && online, |ui| {
+							if dialog::action(ui, &delete_label, dialog::Action::Danger).clicked()
+								&& let Some(command) =
+									state.request_channel_action(ch, Action::Delete)
 							{
 								commands.push(command);
 								editor.submitted = true;
 							}
+						});
+						close =
+							dialog::action(ui, "post-menu-show-cancel", dialog::Action::Neutral)
+								.clicked();
+					});
+				});
+			if close || result.close {
+				if editor.settings {
+					editor.delete = false;
+				} else {
+					if editor.submitted {
+						self.feedback = Some(ch);
+					}
+					self.editor = None;
+				}
+			}
+			return;
+		}
+		let allowed = state.can_edit_post(ch);
+		let manage = state.can_manage_post(ch);
+		let mut delete = false;
+		let close = dialog::SettingsShell::new(("post-settings", self.generation))
+			.save_bar(editor.draft != editor.before || editor.submitted && pending)
+			.show(ctx, |ui, region| match region {
+				dialog::ShellRegion::Navigation { compact } => {
+					if !compact {
+						ui.add(
+							egui::Label::new(design::eyebrow(
+								ui,
+								&editor.before.name,
+								design::palette(ui).muted,
+							))
+							.truncate(),
+						);
+						ui.add_space(12.0);
+						crate::settings::nav_item(ui, "channel-menu-editor-overview", true);
+						ui.add_space(16.0);
+						ui.separator();
+						ui.add_space(12.0);
+					}
+					if manage {
+						delete |= ui
+							.add_enabled_ui(!pending, |ui| {
+								dialog::danger_nav_item(
+									ui,
+									&noun_action(
+										noun,
+										"post-menu-context-delete-post",
+										"post-menu-context-delete-thread",
+									),
+								)
+							})
+							.inner
+							.clicked();
+					}
+				}
+				dialog::ShellRegion::SaveBar => {
+					dialog::save_bar_frame(ctx).show(ui, |ui| {
+						let can_save = allowed
+							&& online && !pending && editor.draft != editor.before
+							&& editor.draft.valid();
+						let (save, reset) = design::save_bar(
+							ui,
+							(editor.submitted && pending)
+								.then_some("server-settings-save-bar-saving-changes"),
+							can_save,
+							!pending,
+						);
+						if reset {
+							editor.draft.clone_from(&editor.before);
 						}
-					},
-				);
-				close =
-					dialog::action(ui, "post-menu-show-cancel", dialog::Action::Neutral).clicked();
+						if save
+							&& let Some(command) = state.request_channel_action(
+								ch,
+								Action::PostEdit {
+									before: editor.before.clone(),
+									after: editor.draft.clone(),
+								},
+							) {
+							commands.push(command);
+							editor.submitted = true;
+						}
+					});
+				}
+				dialog::ShellRegion::Body => {
+					dialog::settings_page(ui, "post-settings-page", |ui| {
+						ui.spacing_mut().item_spacing.y = 10.0;
+						design::page_title(ui, "channel-menu-editor-overview");
+						if !allowed {
+							dialog::notice(
+								ui,
+								dialog::Level::Warning,
+								"post-menu-show-you-no-longer-have-permission-to-change-this-conversation",
+							);
+						}
+						ui.add_enabled_ui(allowed && !pending && online, |ui| {
+							let label = dialog::label(
+								ui,
+								&noun_action(
+									noun,
+									"post-menu-settings-post-name",
+									"post-menu-settings-thread-name",
+								),
+							);
+							if dialog::input(
+								ui,
+								egui::TextEdit::singleline(&mut editor.draft.name)
+									.align(egui::Align2::LEFT_CENTER)
+									.char_limit(100),
+							)
+							.labelled_by(label.id)
+							.changed()
+							{
+								editor.draft.name.shrink_to_fit();
+							}
+							ui.add_space(14.0);
+							ui.add_enabled_ui(manage, |ui| {
+								dialog::label(ui, "channel-menu-overview-slowmode");
+								crate::forum_settings::slowmode(
+									ui,
+									"post-slowmode",
+									&mut editor.draft.slowmode,
+								);
+								dialog::hint(ui, "post-menu-settings-slowmode-hint");
+								ui.add_space(14.0);
+								dialog::label(ui, "forum-settings-show-hide-after-inactivity");
+								crate::forum_settings::hide_after(
+									ui,
+									"post-hide-after",
+									&mut editor.draft.hide_after,
+								);
+								dialog::hint(ui, "post-menu-settings-hide-after-hint");
+								ui.add_space(6.0);
+								design::switch(
+									ui,
+									"post-menu-settings-spoiler-channel",
+									Some("post-menu-settings-spoiler-channel-detail"),
+									&mut editor.draft.spoiler,
+								);
+							});
+						});
+						if let Some(error) = state
+							.channel_action_status(ch)
+							.filter(|_| !state.channel_action_succeeded(ch))
+						{
+							dialog::notice(ui, dialog::Level::Error, error);
+						}
+						if state.demo {
+							dialog::hint(ui, "channel-menu-show-offline-preview-no-server-changes");
+						}
+					});
+				}
 			});
-		});
-		if close || result.close {
+		if delete {
+			// A stale save error does not belong to the delete confirmation.
+			editor.delete = true;
+			editor.submitted = false;
+			state.clear_channel_action_result(ch);
+		} else if close {
 			if editor.submitted {
-				self.feedback = Some(editor.channel);
+				self.feedback = Some(ch);
 			}
 			self.editor = None;
 		}
