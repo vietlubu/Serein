@@ -1990,6 +1990,24 @@ pub(crate) fn quick_reaction(
 		&& state.can_react(message.id, Some(&emoji), !reacted);
 	(emoji, reacted, enabled)
 }
+/// Paints a hover toolbar's backdrop and keeps presses on it from reaching the row beneath:
+/// its buttons sense only clicks, so the text under them would take the press as a drag and
+/// start an empty selection, which puts a stray selection Copy in the message menu.
+pub(crate) fn toolbar_backdrop(toolbar: &egui::Ui, rect: egui::Rect) {
+	let colors = crate::design::palette(toolbar);
+	toolbar.painter().rect_filled(rect, 6.0, colors.raised);
+	toolbar.painter().rect_stroke(
+		rect,
+		6.0,
+		egui::Stroke::new(1.0, colors.border),
+		egui::StrokeKind::Inside,
+	);
+	toolbar.interact(
+		rect,
+		toolbar.scope_id().with("backdrop"),
+		egui::Sense::CLICK | egui::Sense::DRAG,
+	);
+}
 pub(crate) fn action_button(
 	ui: &mut egui::Ui,
 	icon: crate::icons::Icon,
@@ -5952,15 +5970,7 @@ impl TimelineView {
 							toolbar.spacing_mut().item_spacing = egui::vec2(2.0, 0.0);
 							toolbar.spacing_mut().button_padding = egui::vec2(4.0, 2.0);
 							toolbar.spacing_mut().interact_size.y = 28.0;
-							toolbar
-								.painter()
-								.rect_filled(toolbar_rect, 6.0, colors.raised);
-							toolbar.painter().rect_stroke(
-								toolbar_rect,
-								6.0,
-								egui::Stroke::new(1.0, colors.border),
-								egui::StrokeKind::Inside,
-							);
+							toolbar_backdrop(&toolbar, toolbar_rect);
 							let menu = action_button(
 								&mut toolbar,
 								crate::icons::Icon::More,
@@ -6052,15 +6062,7 @@ impl TimelineView {
 							toolbar.spacing_mut().item_spacing = egui::vec2(2.0, 0.0);
 							toolbar.spacing_mut().button_padding = egui::vec2(4.0, 2.0);
 							toolbar.spacing_mut().interact_size.y = 28.0;
-							toolbar
-								.painter()
-								.rect_filled(toolbar_rect, 6.0, colors.raised);
-							toolbar.painter().rect_stroke(
-								toolbar_rect,
-								6.0,
-								egui::Stroke::new(1.0, colors.border),
-								egui::StrokeKind::Inside,
-							);
+							toolbar_backdrop(&toolbar, toolbar_rect);
 							if shift {
 								copy_action_button(
 									&mut toolbar,
@@ -9113,6 +9115,168 @@ mod tests {
 			glyph.right() > hello.left() + 80.0 && glyph.right() <= hello.left() + 200.0,
 			"Close button anchors to the narrow image's painted edge, not the 550px cap: {glyph:?}"
 		);
+	}
+
+	#[test]
+	fn message_menu_offers_copy_only_for_a_selection_and_keeps_rows_during_a_click() {
+		fn collect(shape: &egui::Shape, labels: &mut Vec<(String, egui::Rect)>) {
+			match shape {
+				egui::Shape::Text(text) => {
+					labels.push((text.galley.job.text.clone(), text.visual_bounding_rect()))
+				}
+				egui::Shape::Vec(shapes) => {
+					for shape in shapes {
+						collect(shape, labels);
+					}
+				}
+				_ => {}
+			}
+		}
+		let mut state = loading_unread_channel(false);
+		state.freshness = model::Freshness::Fresh;
+		state.history_pending = false;
+		let mut viewer = text_message(1).author;
+		viewer.id = Id(99);
+		state.user = Some(viewer);
+		state
+			.timeline
+			.insert(text_message(30), false, false)
+			.unwrap();
+		let ctx = egui::Context::default();
+		crate::design::apply(&ctx);
+		let mut view = TimelineView::default();
+		let mut time = 0.0;
+		let mut frame = |view: &mut TimelineView, state: &mut State, events: Vec<egui::Event>| {
+			time += 1.0 / 60.0;
+			let output = ctx.run_ui(
+				egui::RawInput {
+					focused: true,
+					time: Some(time),
+					events,
+					screen_rect: Some(egui::Rect::from_min_size(
+						egui::Pos2::ZERO,
+						egui::vec2(900.0, 600.0),
+					)),
+					..Default::default()
+				},
+				|ui| {
+					view.show(
+						ui,
+						state,
+						&mut None,
+						&mut None,
+						(
+							&mut crate::avatars::Avatars::default(),
+							&mut crate::profiles::ProfileSession::default(),
+						),
+						None,
+					);
+				},
+			);
+			let mut labels = vec![];
+			for shape in &output.shapes {
+				collect(&shape.shape, &mut labels);
+			}
+			output.drop_without_applying_deltas();
+			labels
+		};
+		let button = |pos, button, pressed| {
+			vec![
+				egui::Event::PointerMoved(pos),
+				egui::Event::PointerButton {
+					pos,
+					button,
+					pressed,
+					modifiers: egui::Modifiers::NONE,
+				},
+			]
+		};
+		for _ in 0..5 {
+			frame(&mut view, &mut state, vec![]);
+		}
+		let body = frame(&mut view, &mut state, vec![])
+			.into_iter()
+			.find(|(label, _)| label.starts_with("Synthetic text"))
+			.expect("message laid out")
+			.1;
+		let primary = egui::PointerButton::Primary;
+		// Pressing the toolbar's More selects nothing, so its menu offers no selection Copy.
+		frame(
+			&mut view,
+			&mut state,
+			vec![egui::Event::PointerMoved(body.center())],
+		);
+		frame(&mut view, &mut state, vec![]);
+		let more = view.toolbar.expect("hover toolbar").1.right_center() - egui::vec2(14.0, 0.0);
+		for pressed in [true, false] {
+			frame(&mut view, &mut state, button(more, primary, pressed));
+		}
+		let labels = frame(&mut view, &mut state, vec![]);
+		assert!(
+			labels.iter().any(|(label, _)| label == "Reply"),
+			"More opens the menu"
+		);
+		assert!(!labels.iter().any(|(label, _)| label == "Copy"));
+		assert!(!crate::select::has_selection(&ctx));
+		frame(
+			&mut view,
+			&mut state,
+			vec![egui::Event::Key {
+				key: egui::Key::Escape,
+				physical_key: None,
+				pressed: true,
+				repeat: false,
+				modifiers: egui::Modifiers::NONE,
+			}],
+		);
+		// Outlast the double-click window, so the next press starts a selection, not a reply.
+		for _ in 0..30 {
+			frame(&mut view, &mut state, vec![]);
+		}
+		frame(
+			&mut view,
+			&mut state,
+			button(body.left_center(), primary, true),
+		);
+		frame(
+			&mut view,
+			&mut state,
+			vec![egui::Event::PointerMoved(body.center())],
+		);
+		frame(
+			&mut view,
+			&mut state,
+			button(body.right_center(), primary, false),
+		);
+		assert!(crate::select::has_selection(&ctx), "dragging selects text");
+		// Right-clicking the selection opens the message menu with the selection's Copy on top.
+		for pressed in [true, false] {
+			frame(
+				&mut view,
+				&mut state,
+				button(body.center(), egui::PointerButton::Secondary, pressed),
+			);
+		}
+		let labels = frame(&mut view, &mut state, vec![]);
+		assert!(labels.iter().any(|(label, _)| label == "Copy"));
+		let reply = labels
+			.iter()
+			.find(|(label, _)| label == "Reply")
+			.expect("menu open")
+			.1
+			.center();
+		frame(
+			&mut view,
+			&mut state,
+			vec![egui::Event::PointerMoved(reply)],
+		);
+		assert!(state.reply.is_none());
+		// The press ends the selection; the release must still land on Reply, not the row below.
+		for pressed in [true, false] {
+			frame(&mut view, &mut state, button(reply, primary, pressed));
+		}
+		assert!(state.reply.is_some());
+		assert_eq!(view.forward_request, None);
 	}
 
 	#[test]
