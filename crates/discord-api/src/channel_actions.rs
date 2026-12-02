@@ -1,7 +1,7 @@
 //! Documented channel administration routes and isolated unofficial user settings writes.
 use crate::{DiscordApi, Failure};
 use client_core::channel_actions::{
-	Action, Edit, ForumEdit, Mute, Outcome, PostDetails, REQUIRE_TAG,
+	Action, Edit, ForumEdit, HIDE_AFTER, Mute, Outcome, PostDetails, REQUIRE_TAG, SPOILER,
 };
 use model::{Id, permissions};
 use serde_json::{Value, json};
@@ -167,6 +167,12 @@ fn post_result(bytes: &[u8], guild: Id, channel: Id) -> Result<Outcome, Failure>
 			muted,
 			level,
 			mute_until,
+			hide_after: value["thread_metadata"]["auto_archive_duration"]
+				.as_u64()
+				.and_then(|m| u32::try_from(m).ok())
+				.filter(|m| HIDE_AFTER.contains(m))
+				.unwrap_or(1440),
+			spoiler: flags & SPOILER != 0,
 		},
 	})
 }
@@ -490,6 +496,7 @@ impl DiscordApi {
 				| Action::PostArchive(_)
 				| Action::PostLock(_)
 				| Action::PostRename(_)
+				| Action::PostEdit { .. }
 				| Action::PostPin(_)
 				| Action::PostMute(_)
 				| Action::PostNotifications(_)
@@ -785,6 +792,45 @@ impl DiscordApi {
 				(Method::PATCH, path.clone(), Some(json!({"locked":locked})))
 			}
 			Action::PostRename(name) => (Method::PATCH, path.clone(), Some(json!({"name":name}))),
+			Action::PostEdit { before, after } => {
+				if (before.name != after.name && target.name != before.name)
+					|| (before.slowmode != after.slowmode
+						&& u32::from(target.slowmode) != before.slowmode)
+					|| (before.hide_after != after.hide_after
+						&& details.hide_after != before.hide_after)
+					|| (before.spoiler != after.spoiler && details.spoiler != before.spoiler)
+				{
+					return Err(Failure::ProtocolAt(
+						"Thread settings changed; reopen the editor before saving",
+					));
+				}
+				let mut body = json!({});
+				if before.name != after.name {
+					body["name"] = after.name.clone().into();
+				}
+				if before.slowmode != after.slowmode {
+					body["rate_limit_per_user"] = after.slowmode.into();
+				}
+				if before.hide_after != after.hide_after {
+					body["auto_archive_duration"] = after.hide_after.into();
+				}
+				if before.spoiler != after.spoiler {
+					let flags = source
+						.get("flags")
+						.map_or(Some(0), Value::as_u64)
+						.ok_or(Failure::Protocol)?;
+					body["flags"] = (if after.spoiler {
+						flags | SPOILER
+					} else {
+						flags & !SPOILER
+					})
+					.into();
+				}
+				if body.as_object().is_some_and(|o| o.is_empty()) {
+					return Ok(initial);
+				}
+				(Method::PATCH, path.clone(), Some(body))
+			}
 			Action::PostPin(pinned) => {
 				let flags = source
 					.get("flags")
@@ -1021,7 +1067,7 @@ mod tests {
 	}
 	#[test]
 	fn post_details_validate_thread_scope_and_member_flags() {
-		let mut value = json!({"id":"4","guild_id":"2","parent_id":"3","type":11,"name":"Post","owner_id":"7","flags":2,"thread_metadata":{"archived":false,"locked":true},"member":{"id":"4","flags":5,"muted":true}});
+		let mut value = json!({"id":"4","guild_id":"2","parent_id":"3","type":11,"name":"Post","owner_id":"7","flags":2 | 2097152,"thread_metadata":{"archived":false,"locked":true,"auto_archive_duration":60},"member":{"id":"4","flags":5,"muted":true}});
 		let result = post_result(&serde_json::to_vec(&value).unwrap(), Id(2), Id(4)).unwrap();
 		assert!(matches!(
 			result,
@@ -1033,6 +1079,8 @@ mod tests {
 					locked: true,
 					muted: true,
 					level: 1,
+					hide_after: 60,
+					spoiler: true,
 					..
 				},
 				..
@@ -1041,12 +1089,17 @@ mod tests {
 		value["member"]["flags"] = 6.into();
 		assert!(post_result(&serde_json::to_vec(&value).unwrap(), Id(2), Id(4)).is_err());
 		value.as_object_mut().unwrap().remove("member");
+		value["thread_metadata"]
+			.as_object_mut()
+			.unwrap()
+			.remove("auto_archive_duration");
 		assert!(matches!(
 			post_result(&serde_json::to_vec(&value).unwrap(), Id(2), Id(4)),
 			Ok(Outcome::Post {
 				details: PostDetails {
 					followed: false,
 					level: 3,
+					hide_after: 1440,
 					..
 				},
 				..
@@ -1303,6 +1356,68 @@ mod tests {
 		};
 		let (result, ()) = tokio::join!(api.channel_action(Id(2), Id(3), &action), server);
 		assert!(matches!(result, Ok(Outcome::Moved)));
+	}
+	#[tokio::test]
+	async fn post_edit_patches_only_changed_thread_settings() {
+		let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+		let mut api = DiscordApi::new(Arc::new(
+			SessionSecret::from_owner_input("SYNTHETIC_CHANNEL_TOKEN".into()).unwrap(),
+		))
+		.unwrap();
+		api.base = format!("http://{}", listener.local_addr().unwrap());
+		let thread = json!({"id":"4","guild_id":"2","parent_id":"3","type":11,"name":"Daily report","owner_id":"7","flags":2,"rate_limit_per_user":0,"thread_metadata":{"archived":false,"locked":false,"auto_archive_duration":1440}});
+		let mut updated = thread.clone();
+		updated["rate_limit_per_user"] = 5.into();
+		updated["flags"] = 2097154.into();
+		updated["thread_metadata"]["auto_archive_duration"] = 60.into();
+		let before = client_core::channel_actions::PostSettings {
+			name: "Daily report".into(),
+			slowmode: 0,
+			hide_after: 1440,
+			spoiler: false,
+		};
+		let action = Action::PostEdit {
+			after: client_core::channel_actions::PostSettings {
+				slowmode: 5,
+				hide_after: 60,
+				spoiler: true,
+				..before.clone()
+			},
+			before,
+		};
+		let server = async {
+			reply(&listener, "GET /channels/4 HTTP/1.1", 200, thread.clone()).await;
+			reply(&listener, "GET /channels/3 HTTP/1.1", 200, source()).await;
+			let body = reply(
+				&listener,
+				"PATCH /channels/4 HTTP/1.1",
+				200,
+				updated.clone(),
+			)
+			.await;
+			// The pin flag survives and the unchanged name is not sent.
+			assert_eq!(
+				body,
+				json!({"rate_limit_per_user":5,"auto_archive_duration":60,"flags":2097154})
+			);
+			reply(&listener, "GET /channels/4 HTTP/1.1", 200, updated.clone()).await;
+		};
+		let (result, ()) = tokio::join!(api.channel_action(Id(2), Id(4), &action), server);
+		let Ok(Outcome::Post { channel, details }) = result else {
+			panic!("thread settings save failed")
+		};
+		assert_eq!(channel.slowmode, 5);
+		assert_eq!(details.hide_after, 60);
+		assert!(details.spoiler);
+		// A concurrent slowmode change refuses the save before any write.
+		let mut moved = thread.clone();
+		moved["rate_limit_per_user"] = 10.into();
+		let server = async {
+			reply(&listener, "GET /channels/4 HTTP/1.1", 200, moved).await;
+			reply(&listener, "GET /channels/3 HTTP/1.1", 200, source()).await;
+		};
+		let (result, ()) = tokio::join!(api.channel_action(Id(2), Id(4), &action), server);
+		assert!(matches!(result, Err(Failure::ProtocolAt(_))));
 	}
 	#[test]
 	fn duplication_keeps_voice_and_forum_fields_and_rejects_missing_overwrites() {

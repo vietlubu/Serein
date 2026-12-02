@@ -250,11 +250,7 @@ impl ForumSettingsUi {
 				"forum-settings-show-new-posts-stop-showing-in-the-channel-list-after-this",
 			)),
 		);
-		let hide_after: Vec<(u32, &str)> = HIDE_AFTER
-			.into_iter()
-			.zip(["1 Hour", "24 Hours", "3 Days", "1 Week"])
-			.collect();
-		select(ui, "forum-hide-after", &mut forum.hide_after, &hide_after);
+		hide_after(ui, "forum-hide-after", &mut forum.hide_after);
 	}
 
 	fn tags(
@@ -663,6 +659,15 @@ pub(crate) fn slowmode(ui: &mut egui::Ui, salt: &str, seconds: &mut u32) {
 				ui.selectable_value(seconds, step, crate::i18n::translate_if_key(text));
 			}
 		});
+}
+
+/// A "Hide After Inactivity" dropdown over Discord's durations, in minutes.
+pub(crate) fn hide_after(ui: &mut egui::Ui, salt: &str, minutes: &mut u32) {
+	let options: Vec<(u32, &str)> = HIDE_AFTER
+		.into_iter()
+		.zip(["1 Hour", "24 Hours", "3 Days", "1 Week"])
+		.collect();
+	select(ui, salt, minutes, &options);
 }
 
 fn select<T: Copy + PartialEq>(

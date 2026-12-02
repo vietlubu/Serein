@@ -2090,6 +2090,12 @@ post-menu-noun-action-post = bài đăng
 post-menu-noun-post = bài đăng
 # Context: noun
 post-menu-noun-thread = chủ đề
+post-menu-settings-thread-name = Tên chủ đề
+post-menu-settings-post-name = Tên bài đăng
+post-menu-settings-slowmode-hint = Thành viên chỉ được gửi một tin nhắn trong mỗi khoảng thời gian này, trừ khi có quyền Bỏ qua chế độ chậm.
+post-menu-settings-hide-after-hint = Chủ đề sẽ không hiển thị trong danh sách kênh sau khi không hoạt động trong khoảng thời gian đã chọn.
+post-menu-settings-spoiler-channel = Kênh tiết lộ nội dung
+post-menu-settings-spoiler-channel-detail = Đánh dấu kênh này có nội dung tiết lộ, để các tình tiết bất ngờ, chủ đề nặng nề hoặc thảo luận nhạy cảm được ẩn cho đến khi người dùng chọn xem.
 # Context: show
 post-menu-show-cancel = Hủy bỏ
 # Context: show
@@ -2097,15 +2103,9 @@ post-menu-show-delete = Xóa
 # Context: show
 post-menu-show-dismiss = Loại bỏ
 # Context: show
-post-menu-show-edit = Chỉnh sửa
-# Context: show
 post-menu-show-its-messages-will-be-permanently-deleted-this-cannot-be-undone = Tin nhắn của nó sẽ bị xóa vĩnh viễn. Điều này không thể hoàn tác được.
 # Context: show
-post-menu-show-save-changes = Lưu thay đổi
-# Context: show
 post-menu-show-the-action-could-not-be-started = Hành động không thể được bắt đầu.
-# Context: show
-post-menu-show-title = tiêu đề
 # Context: show
 post-menu-show-you-no-longer-have-permission-to-change-this-conversation = Bạn không còn có quyền thay đổi cuộc trò chuyện này nữa.
 
