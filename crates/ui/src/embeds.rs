@@ -1424,6 +1424,7 @@ mod tests {
 					&state,
 					crate::design::MessageCardSurface::Conversation,
 					true,
+					None,
 				);
 			},
 		);
@@ -1566,6 +1567,7 @@ mod tests {
 					&client_core::State::default(),
 					crate::design::MessageCardSurface::Conversation,
 					false,
+					None,
 				);
 			})
 			.drop_without_applying_deltas();

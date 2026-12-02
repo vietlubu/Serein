@@ -6615,7 +6615,11 @@ impl MessagingUi {
 		{
 			return;
 		}
-		if !keybinds::hit(ctx, &self.keybinds, model::KeybindAction::JumpToPresent) {
+		if !ctx.input_mut(|input| {
+			self.keybinds
+				.chords(model::KeybindAction::JumpToPresent)
+				.any(|chord| keybinds::consume_chord(input, chord))
+		}) {
 			return;
 		}
 		// The acknowledgement goes out next frame through the banner's own hand-off.
