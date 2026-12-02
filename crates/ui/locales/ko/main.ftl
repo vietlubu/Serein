@@ -2073,6 +2073,12 @@ post-menu-noun-action-post = 게시물
 post-menu-noun-post = 게시물
 # Context: noun
 post-menu-noun-thread = 스레드
+post-menu-settings-thread-name = 스레드 이름
+post-menu-settings-post-name = 게시물 이름
+post-menu-settings-slowmode-hint = 슬로우 모드 우회 권한이 없는 멤버는 이 간격마다 메시지를 하나만 보낼 수 있어요.
+post-menu-settings-hide-after-hint = 스레드는 지정한 기간 동안 활동이 없으면 채널 목록에 표시되지 않아요.
+post-menu-settings-spoiler-channel = 스포일러 채널
+post-menu-settings-spoiler-channel-detail = 이 채널에 스포일러가 있다고 표시해 줄거리 반전, 무거운 주제, 민감한 대화를 사용자가 보기로 선택할 때까지 숨겨요.
 # Context: show
 post-menu-show-cancel = 취소
 # Context: show
@@ -2080,15 +2086,9 @@ post-menu-show-delete = 삭제
 # Context: show
 post-menu-show-dismiss = 닫기
 # Context: show
-post-menu-show-edit = 편집
-# Context: show
 post-menu-show-its-messages-will-be-permanently-deleted-this-cannot-be-undone = 메시지가 영구적으로 삭제됩니다. 이 작업은 되돌릴 수 없습니다.
 # Context: show
-post-menu-show-save-changes = 변경 사항 저장
-# Context: show
 post-menu-show-the-action-could-not-be-started = 작업을 시작하지 못했습니다.
-# Context: show
-post-menu-show-title = 제목
 # Context: show
 post-menu-show-you-no-longer-have-permission-to-change-this-conversation = 더 이상 이 대화를 변경할 권한이 없습니다.
 

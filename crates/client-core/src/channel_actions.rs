@@ -30,6 +30,8 @@ pub const TAG_NAME_LIMIT: usize = 20;
 pub const HIDE_AFTER: [u32; 4] = [60, 1440, 4320, 10080];
 /// Forum channel flag: new posts must carry a tag.
 pub const REQUIRE_TAG: u64 = 1 << 4;
+/// Channel flag: members opt in before seeing the conversation (`IS_SPOILER_CHANNEL`).
+pub const SPOILER: u64 = 1 << 21;
 /// Discord error 160004: a thread already exists for the starter message.
 pub const THREAD_ALREADY_OPENED: &str = "A thread has already been opened on this message";
 
@@ -135,6 +137,32 @@ pub struct PostDetails {
 	pub muted: bool,
 	pub level: u8,
 	pub mute_until: Option<i64>,
+	/// Minutes of inactivity before the thread hides (`thread_metadata.auto_archive_duration`).
+	pub hide_after: u32,
+	/// The [`SPOILER`] channel flag.
+	pub spoiler: bool,
+}
+/// The thread settings page; slowmode is the thread's `rate_limit_per_user`.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PostSettings {
+	pub name: String,
+	pub slowmode: u32,
+	pub hide_after: u32,
+	pub spoiler: bool,
+}
+impl PostSettings {
+	pub fn valid(&self) -> bool {
+		valid_name(&self.name)
+			&& self.name.capacity() <= 400
+			&& self.slowmode <= 21600
+			&& HIDE_AFTER.contains(&self.hide_after)
+	}
+	/// Only these fields need Manage Threads; a thread owner may still rename.
+	fn moderated_change(&self, after: &Self) -> bool {
+		self.slowmode != after.slowmode
+			|| self.hide_after != after.hide_after
+			|| self.spoiler != after.spoiler
+	}
 }
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum CreateKind {
@@ -163,6 +191,10 @@ pub enum Action {
 	PostArchive(bool),
 	PostLock(bool),
 	PostRename(String),
+	PostEdit {
+		before: PostSettings,
+		after: PostSettings,
+	},
 	PostPin(bool),
 	PostMute(Mute),
 	PostNotifications(u8),
@@ -202,6 +234,7 @@ impl Action {
 	pub fn valid(&self) -> bool {
 		match self {
 			Self::Edit { before, after } => before.valid() && after.valid(),
+			Self::PostEdit { before, after } => before.valid() && after.valid(),
 			Self::Move {
 				parent,
 				position,
@@ -641,6 +674,10 @@ impl State {
 							})
 					}
 					Action::PostRename(_) => self.can_edit_post(channel),
+					Action::PostEdit { before, after } => {
+						self.can_edit_post(channel)
+							&& (!before.moderated_change(after) || self.can_manage_post(channel))
+					}
 					Action::CreateThread {
 						message, private, ..
 					} => {
@@ -912,6 +949,7 @@ impl State {
 					| Action::PostArchive(_)
 					| Action::PostLock(_)
 					| Action::PostRename(_)
+					| Action::PostEdit { .. }
 					| Action::PostPin(_)
 					| Action::PostMute(_)
 					| Action::PostNotifications(_),
@@ -935,6 +973,15 @@ impl State {
 							Action::PostLock(value) => details.locked == *value,
 							Action::PostPin(value) => details.pinned == *value,
 							Action::PostRename(value) => target.name == *value,
+							Action::PostEdit { before, after } => {
+								(before.name == after.name || target.name == after.name)
+									&& (before.slowmode == after.slowmode
+										|| u32::from(target.slowmode) == after.slowmode)
+									&& (before.hide_after == after.hide_after
+										|| details.hide_after == after.hide_after)
+									&& (before.spoiler == after.spoiler
+										|| details.spoiler == after.spoiler)
+							}
 							Action::PostMute(value) => details.muted == (*value != Mute::Unmute),
 							Action::PostNotifications(value) => details.level == *value,
 							_ => true,
@@ -1017,7 +1064,7 @@ impl State {
 				details,
 			}) => {
 				if observed
-					&& matches!(action, Action::PostRename(_))
+					&& matches!(action, Action::PostRename(_) | Action::PostEdit { .. })
 					&& self.is_thread_channel(channel)
 					&& self.can_view(channel)
 					&& self
@@ -1625,6 +1672,33 @@ mod tests {
 				.request_channel_action(Id(4), Action::PostRename("Renamed".into()))
 				.is_none()
 		);
+	}
+
+	#[test]
+	fn post_owner_may_rename_but_not_moderate_thread_settings() {
+		let (mut state, thread, _) = owned_post();
+		let s = PostSettings {
+			name: thread.name.clone(),
+			slowmode: 0,
+			hide_after: 1440,
+			spoiler: false,
+		};
+		let slowmode = Action::PostEdit {
+			before: s.clone(),
+			after: PostSettings {
+				slowmode: 5,
+				..s.clone()
+			},
+		};
+		assert!(state.request_channel_action(Id(4), slowmode).is_none());
+		let rename = Action::PostEdit {
+			after: PostSettings {
+				name: "Renamed".into(),
+				..s.clone()
+			},
+			before: s,
+		};
+		assert!(state.request_channel_action(Id(4), rename).is_some());
 	}
 
 	/// Discord echoes this client's own rename as a thread update, often before the response.

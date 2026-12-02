@@ -2079,15 +2079,9 @@ post-menu-show-delete = Eliminare
 # Context: show
 post-menu-show-dismiss = Ignora
 # Context: show
-post-menu-show-edit = Modificare
-# Context: show
 post-menu-show-its-messages-will-be-permanently-deleted-this-cannot-be-undone = I suoi messaggi verranno eliminati definitivamente. Questa operazione non può essere annullata.
 # Context: show
-post-menu-show-save-changes = Salva modifiche
-# Context: show
 post-menu-show-the-action-could-not-be-started = Impossibile avviare l'azione.
-# Context: show
-post-menu-show-title = titolo
 # Context: show
 post-menu-show-you-no-longer-have-permission-to-change-this-conversation = Non hai più l'autorizzazione per modificare questa conversazione.
 

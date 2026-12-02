@@ -2013,15 +2013,9 @@ post-menu-show-delete = 消去
 # Context: show
 post-menu-show-dismiss = 閉じる
 # Context: show
-post-menu-show-edit = 編集
-# Context: show
 post-menu-show-its-messages-will-be-permanently-deleted-this-cannot-be-undone = そのメッセージは完全に削除されます。これを元に戻すことはできません。
 # Context: show
-post-menu-show-save-changes = 変更を保存
-# Context: show
 post-menu-show-the-action-could-not-be-started = アクションを開始できませんでした。
-# Context: show
-post-menu-show-title = タイトル
 # Context: show
 post-menu-show-you-no-longer-have-permission-to-change-this-conversation = この会話を変更する権限がありません。
 
