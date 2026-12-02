@@ -2122,7 +2122,7 @@ pub(crate) fn message_actions(
 			extension_actions,
 			extensions::Placement::Top,
 		));
-		if crate::select::has_selection(ui.ctx())
+		if crate::select::menu_copy(ui, crate::select::has_selection(ui.ctx()))
 			&& ui
 				.button(crate::i18n::translate("timeline-message-actions-copy"))
 				.clicked()
@@ -7881,6 +7881,134 @@ mod tests {
 				assert!(editing.is_none() && !edit_started);
 			}
 		}
+	}
+
+	#[test]
+	fn message_menu_click_survives_the_press_that_ends_the_selection() {
+		fn collect(shape: &egui::Shape, labels: &mut Vec<(String, egui::Rect)>) {
+			match shape {
+				egui::Shape::Text(text) => {
+					labels.push((text.galley.job.text.clone(), text.visual_bounding_rect()))
+				}
+				egui::Shape::Vec(shapes) => {
+					for shape in shapes {
+						collect(shape, labels);
+					}
+				}
+				_ => {}
+			}
+		}
+		let mut state = loading_unread_channel(false);
+		state.freshness = model::Freshness::Fresh;
+		state.history_pending = false;
+		let mut viewer = text_message(1).author;
+		viewer.id = Id(99);
+		state.user = Some(viewer);
+		state
+			.timeline
+			.insert(text_message(30), false, false)
+			.unwrap();
+		let ctx = egui::Context::default();
+		crate::design::apply(&ctx);
+		let mut view = TimelineView::default();
+		let mut time = 0.0;
+		let mut frame = |view: &mut TimelineView, state: &mut State, events: Vec<egui::Event>| {
+			time += 1.0 / 60.0;
+			let output = ctx.run_ui(
+				egui::RawInput {
+					focused: true,
+					time: Some(time),
+					events,
+					screen_rect: Some(egui::Rect::from_min_size(
+						egui::Pos2::ZERO,
+						egui::vec2(900.0, 600.0),
+					)),
+					..Default::default()
+				},
+				|ui| {
+					view.show(
+						ui,
+						state,
+						&mut None,
+						&mut None,
+						(
+							&mut crate::avatars::Avatars::default(),
+							&mut crate::profiles::ProfileSession::default(),
+						),
+						None,
+					);
+				},
+			);
+			let mut labels = vec![];
+			for shape in &output.shapes {
+				collect(&shape.shape, &mut labels);
+			}
+			output.drop_without_applying_deltas();
+			labels
+		};
+		let button = |pos, button, pressed| {
+			vec![
+				egui::Event::PointerMoved(pos),
+				egui::Event::PointerButton {
+					pos,
+					button,
+					pressed,
+					modifiers: egui::Modifiers::NONE,
+				},
+			]
+		};
+		for _ in 0..5 {
+			frame(&mut view, &mut state, vec![]);
+		}
+		let body = frame(&mut view, &mut state, vec![])
+			.into_iter()
+			.find(|(label, _)| label.starts_with("Synthetic text"))
+			.expect("message laid out")
+			.1;
+		let primary = egui::PointerButton::Primary;
+		frame(
+			&mut view,
+			&mut state,
+			button(body.left_center(), primary, true),
+		);
+		frame(
+			&mut view,
+			&mut state,
+			vec![egui::Event::PointerMoved(body.center())],
+		);
+		frame(
+			&mut view,
+			&mut state,
+			button(body.right_center(), primary, false),
+		);
+		assert!(crate::select::has_selection(&ctx), "dragging selects text");
+		// Right-clicking the selection opens the message menu with the selection's Copy on top.
+		for pressed in [true, false] {
+			frame(
+				&mut view,
+				&mut state,
+				button(body.center(), egui::PointerButton::Secondary, pressed),
+			);
+		}
+		let labels = frame(&mut view, &mut state, vec![]);
+		assert!(labels.iter().any(|(label, _)| label == "Copy"));
+		let reply = labels
+			.iter()
+			.find(|(label, _)| label == "Reply")
+			.expect("menu open")
+			.1
+			.center();
+		frame(
+			&mut view,
+			&mut state,
+			vec![egui::Event::PointerMoved(reply)],
+		);
+		// The press ends the selection; the release must still land on Reply, not the row below.
+		for pressed in [true, false] {
+			frame(&mut view, &mut state, button(reply, primary, pressed));
+		}
+		assert!(state.reply.is_some());
+		assert_eq!(view.forward_request, None);
 	}
 
 	#[test]
