@@ -745,8 +745,17 @@ pub(crate) fn pressed_exact(input: &mut InputState, chord: &KeyChord) -> bool {
 	matched && input.consume_key(egui_modifiers(chord.modifiers), key)
 }
 
+/// Like `pressed_exact`, but a held key's repeats count, as Escape's return to the present
+/// always allowed.
+pub(crate) fn consume_chord(input: &mut InputState, chord: &KeyChord) -> bool {
+	match key_name_to_egui(&chord.key) {
+		Some(key) => input.consume_key(egui_modifiers(chord.modifiers), key),
+		None => pressed_exact(input, chord),
+	}
+}
+
 /// Exact modifiers, so Shift+Escape never fires Escape's action.
-pub(crate) fn hit(ctx: &egui::Context, keybinds: &Keybinds, action: KeybindAction) -> bool {
+fn hit(ctx: &egui::Context, keybinds: &Keybinds, action: KeybindAction) -> bool {
 	ctx.input_mut(|input| {
 		keybinds
 			.chords(action)
