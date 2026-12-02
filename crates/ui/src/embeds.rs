@@ -1530,6 +1530,7 @@ mod tests {
 					&state,
 					crate::design::MessageCardSurface::Conversation,
 					true,
+					None,
 				);
 			},
 		);
