@@ -5096,7 +5096,7 @@ impl MessagingUi {
                                 }
                             });
                         }
-                        let mut output = egui::ScrollArea::vertical()
+                        let scrolled = egui::ScrollArea::vertical()
                             .id_salt((composer_id, channel, editing_key))
                             .max_height(ui.ctx().viewport_rect().height() * 0.5)
                             .min_scrolled_height(ui.ctx().viewport_rect().height() * 0.5)
@@ -5165,7 +5165,9 @@ impl MessagingUi {
                                     self.spelling.track_pointer(ctx, composer_id, &output, draft);
                                 }
                                 output
-                            }).inner;
+                            });
+                        let selection_clip = scrolled.inner_rect.intersect(ui.clip_rect());
+                        let mut output = scrolled.inner;
                         if !self.ime_active && !ime_this_frame {
                             rich_layout.snap_cursor(&mut output, ctx);
                         }
@@ -5224,6 +5226,32 @@ impl MessagingUi {
                             }),
                         ) {
                             self.menu_paste = Some(composer_id);
+                        }
+                        if keyboard_enabled && !ctx.any_popup_open() {
+                            formatting::keep_editor_focus(&output.response);
+                        }
+                        if keyboard_enabled && !self.ime_active && !ime_this_frame
+                            && !mention_changed && output.response.has_focus()
+                            && ctx.input(|i| i.focused && !i.pointer.is_decidedly_dragging())
+                            && !ctx.any_popup_open()
+                            && let Some(range) = output.state.cursor.char_range().filter(|range| !range.is_empty())
+                            && let Some(anchor) = rich_layout.selection_anchor(&output, range, selection_clip)
+                            && let Some(style) = formatting::toolbar(
+                                ui, composer_id, anchor,
+                                draft.chars().skip(range.as_sorted_char_range().start.0)
+                                    .take(range.primary.index.0.abs_diff(range.secondary.index.0)).any(|c| c == '\n'),
+                                colors,
+                            )
+                        {
+                            if let Some(range) = formatting::apply(draft, style, Some(range), remaining, editing_here) {
+                                output.state.cursor.set_char_range(Some(range));
+                                output.state.clone().store(ctx, composer_id);
+                                output.response.request_focus();
+                                mention_changed = true;
+                                ctx.request_repaint();
+                            } else {
+                                state.status = "Formatting will not fit. Shorten this message or free draft space.";
+                            }
                         }
                         let edit = output.response;
                         if !editing_here && !edit.changed() && !mention_changed
