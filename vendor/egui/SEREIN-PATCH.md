@@ -51,6 +51,7 @@ with #8885, so those three patches were dropped when moving to this revision.
 | 0030 | Serein | `egui` | With no widget focused, the label holding a text selection is reported as AccessKit focus, and `Context::register_accesskit_parent` is public; described below. |
 | 0031 | [#8881](https://github.com/emilk/egui/pull/8881) | `egui`, `egui-winit` | On macOS a smooth-scrolling mouse (no gesture phase) is a `Wheel`, not a `Trackpad`: no rubber-banding, no second easing, and one `Line` event scrolls at most a page. |
 | 0032 | Serein | `egui` | `InputState::scroll_anchor` scrolls the innermost `ScrollArea` at a point (or the one it names), wherever the pointer is; a press in a margin finds the closest area on its layer within 64 points. Serein's middle-click autoscroll drives any scroll area through it. |
+| 0033 | Serein | `egui` | A `ScrollArea` rubber-band spring ends once the content grows or an explicit offset brings the offset back within bounds, so its velocity no longer coasts as a fling; described below. |
 
 ## Serein patch: RTL shaping metadata
 
@@ -245,6 +246,16 @@ family whose faces share their source's bytes and differ only in that ramp, and 
 text on accent fills in the twin (`design::ink_family`), so labels do not move. Color glyphs
 still skip the transfer, and `egui`'s debug font tweak UI leaves the new field at its default.
 Layout, shaping and atlas budgeting are unchanged.
+
+## Serein patch: rubber-band spring ends at the edge
+
+Patch 0033: `ScrollArea` remembers whether last frame's step left the offset springing back
+past the edge (`State::springing`). If the content grows or the app sets
+`vertical_scroll_offset` before the spring arrives, the offset is back within bounds; the
+spring's velocity is then dropped instead of coasting as a fling. Serein's timeline sets the
+live edge every frame while following, so a reflow that briefly overscrolled used to leave the
+reader drifting a few points after it stopped following. Flings, and a spring step that carries
+the offset back in by itself, keep their velocity.
 
 ## Updating
 
