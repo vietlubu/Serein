@@ -5161,6 +5161,14 @@ composer-placeholder = Message
 composer-placeholder-channel = Message #{ $channel }
 # Context: composer_placeholder
 composer-placeholder-direct = Message @{ $name }
+composer-format-bold = Bold
+composer-format-italic = Italic
+composer-format-underline = Underline
+composer-format-strike = Strikethrough
+composer-format-quote = Quote
+composer-format-code = Code
+composer-format-code-block = Code block
+composer-format-spoiler = Spoiler
 
 # Context: timeline_dm_intro
 timeline-dm-intro = This is the beginning of your direct message history with { $name }.
