@@ -74,6 +74,13 @@ pub struct State {
     /// so they don't keep pushing the content out.
     #[cfg_attr(feature = "serde", serde(skip))]
     bounced_this_momentum: Vec2b,
+
+    /// Was the offset still springing back past the edge after last frame's step?
+    ///
+    /// If something else (the content grew, or an explicit offset) has since moved it back
+    /// within bounds, the spring is over and its velocity must not coast on as a fling.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    springing: Vec2b,
 }
 
 impl Default for State {
@@ -90,6 +97,7 @@ impl Default for State {
             scroll_stuck_to_end: Vec2b::TRUE,
             interact_rect: None,
             bounced_this_momentum: Vec2b::FALSE,
+            springing: Vec2b::FALSE,
         }
     }
 }
@@ -978,6 +986,7 @@ impl ScrollArea {
                 // Offset has an inverted coordinate system compared to the pointer:
                 state.vel =
                     -(direction_enabled.to_vec2() * ui.input(|input| input.pointer.velocity()));
+                state.springing = Vec2b::FALSE;
             }
 
             // While the fingers are still on the trackpad,
@@ -989,10 +998,14 @@ impl ScrollArea {
 
             for d in 0..2 {
                 let physics = &axis_physics[d];
+                if state.springing[d] && !physics.is_overscrolled(state.offset[d]) {
+                    state.vel[d] = 0.0;
+                }
                 if physics.step(&mut state.offset[d], &mut state.vel[d], dt, hold_overscroll) {
                     ctx.request_repaint();
                 }
                 rubber_banding[d] = physics.is_rubber_banding(state.offset[d]);
+                state.springing[d] = rubber_banding[d] && state.vel[d] != 0.0;
             }
         }
 
@@ -1817,5 +1830,44 @@ mod tests {
         };
         assert_eq!(state.clamped_offset(), Vec2::new(0.0, 100.0));
         assert_eq!(state.overscroll(), Vec2::new(-10.0, 50.0));
+    }
+
+    #[test]
+    fn spring_back_does_not_coast_once_an_explicit_offset_ends_it() {
+        let ctx = Context::default();
+        let run = |offset: Option<f32>| {
+            let mut state = None;
+            ctx.run_ui(
+                crate::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(200.0, 100.0))),
+                    ..Default::default()
+                },
+                |ui| {
+                    let mut area = ScrollArea::vertical();
+                    if let Some(offset) = offset {
+                        area = area.vertical_scroll_offset(offset);
+                    }
+                    let output = area.show(ui, |ui| {
+                        ui.allocate_space(Vec2::new(100.0, 1000.0));
+                    });
+                    state = Some((output.id, output.state));
+                },
+            )
+            .drop_without_applying_deltas();
+            state.unwrap()
+        };
+        let (id, mut state) = run(None);
+        let edge = state.max_offset.y;
+        assert!(edge > 0.0 && state.content_is_too_large.y);
+        // Pulled past the end: the next frame springs back towards the edge.
+        state.offset.y = edge + 20.0;
+        state.store(&ctx, id);
+        let (_, state) = run(None);
+        assert!(state.offset.y > edge && state.vel.y < 0.0);
+        // The app puts the offset back on the edge before the spring gets there.
+        run(Some(edge));
+        for _ in 0..5 {
+            assert_eq!(run(None).1.offset.y, edge);
+        }
     }
 }
