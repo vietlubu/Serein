@@ -1,4 +1,4 @@
-//! Composer keyboard formatting: Cmd/Ctrl shortcuts wrap or unwrap the selection with markdown.
+//! Markdown formatting for the composer shortcuts and selection toolbar.
 use egui::text::{CCursor, CCursorRange};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -7,6 +7,7 @@ pub enum Style {
 	Italic,
 	Underline,
 	Strikethrough,
+	Quote,
 	Code,
 	CodeBlock,
 	Spoiler,
@@ -16,6 +17,7 @@ impl Style {
 	fn markers(self) -> (&'static str, &'static str) {
 		match self {
 			Self::Bold => ("**", "**"),
+			Self::Quote => ("> ", ""),
 			Self::Italic => ("*", "*"),
 			Self::Underline => ("__", "__"),
 			Self::Strikethrough => ("~~", "~~"),
@@ -65,12 +67,15 @@ pub fn apply(
 	remaining: usize,
 	editing: bool,
 ) -> Option<CCursorRange> {
-	let (prefix, suffix) = style.markers();
 	let count = draft.chars().count();
 	let (start, end) = range.map_or((count, count), |range| {
 		let range = range.as_sorted_char_range();
 		(range.start.0.min(count), range.end.0.min(count))
 	});
+	if style == Style::Quote {
+		return quote(draft, start, end, remaining, editing);
+	}
+	let (prefix, suffix) = style.markers();
 	let (prefix_len, suffix_len) = (prefix.chars().count(), suffix.chars().count());
 	let selected: String = draft.chars().skip(start).take(end - start).collect();
 
@@ -114,6 +119,178 @@ pub fn apply(
 		CCursor::new(inner_start),
 		CCursor::new(inner_start + (end - start)),
 	))
+}
+
+fn quote(
+	draft: &mut String,
+	start: usize,
+	end: usize,
+	remaining: usize,
+	editing: bool,
+) -> Option<CCursorRange> {
+	let from = char_to_byte(draft, start);
+	let to = char_to_byte(draft, end);
+	let line_start = draft[..from].rfind('\n').map_or(0, |index| index + 1);
+	// A selection ending at the next line's start does not include that line.
+	let last = to - usize::from(to > from && draft.as_bytes()[to - 1] == b'\n');
+	let line_end = draft[last..]
+		.find('\n')
+		.map_or(draft.len(), |index| last + index);
+	let lines = &draft[line_start..line_end];
+	let marker = Style::Quote.markers().0;
+	let unquote = lines.split('\n').all(|line| line.starts_with(marker));
+	let mut replacement = String::new();
+	for (index, line) in lines.split('\n').enumerate() {
+		if index > 0 {
+			replacement.push('\n');
+		}
+		if unquote {
+			replacement.push_str(line.strip_prefix(marker).unwrap_or(line));
+		} else {
+			replacement.push_str(marker);
+			replacement.push_str(line);
+		}
+	}
+	let first = draft[..line_start].chars().count();
+	let last = first + lines.chars().count();
+	let cursor = crate::emoji_picker::insert(
+		draft,
+		&replacement,
+		Some(CCursorRange::two(CCursor::new(first), CCursor::new(last))),
+		remaining,
+		editing,
+	)?;
+	Some(CCursorRange::two(CCursor::new(first), CCursor::new(cursor)))
+}
+
+fn toolbar_id(composer: egui::Id) -> egui::Id {
+	composer.with("markdown-formatting")
+}
+
+pub(super) fn keep_editor_focus(response: &egui::Response) {
+	let ctx = &response.ctx;
+	// egui releases focus on presses outside the editor, including presses on this overlay.
+	if response.lost_focus()
+		&& let Some(pointer) = ctx.input(|input| {
+			let pointer = &input.pointer;
+			(pointer.primary_pressed() || pointer.primary_released())
+				.then(|| pointer.interact_pos())
+				.flatten()
+		}) && ctx.layer_id_at(pointer)
+		== Some(egui::LayerId::new(
+			egui::Order::Foreground,
+			toolbar_id(response.id),
+		)) {
+		response.request_focus();
+	}
+}
+
+pub(super) fn toolbar(
+	ui: &egui::Ui,
+	id: egui::Id,
+	selection: egui::Rect,
+	multiline: bool,
+	colors: crate::design::Palette,
+) -> Option<Style> {
+	let ctx = ui.ctx();
+	let bounds = ctx.content_rect();
+	let above = selection.top() - bounds.top() >= 44.0;
+	let (anchor, pivot) = if above {
+		(
+			selection.center_top() - egui::vec2(0.0, 6.0),
+			egui::Align2::CENTER_BOTTOM,
+		)
+	} else {
+		(
+			selection.center_bottom() + egui::vec2(0.0, 6.0),
+			egui::Align2::CENTER_TOP,
+		)
+	};
+	let code = if multiline {
+		Style::CodeBlock
+	} else {
+		Style::Code
+	};
+	egui::Area::new(toolbar_id(id))
+		.kind(egui::UiKind::Popup)
+		.order(egui::Order::Foreground)
+		.fixed_pos(anchor)
+		.pivot(pivot)
+		.constrain_to(bounds)
+		.show(ctx, |ui| {
+			egui::Frame::new()
+				.fill(colors.sidebar)
+				.stroke(egui::Stroke::new(1.0, colors.border))
+				.corner_radius(8)
+				.inner_margin(4)
+				.show(ui, |ui| {
+					ui.horizontal(|ui| {
+						ui.spacing_mut().item_spacing.x = 2.0;
+						let mut picked = None;
+						for (style, label, tooltip) in [
+							(
+								Style::Bold,
+								egui::RichText::new("B").strong(),
+								"composer-format-bold",
+							),
+							(
+								Style::Italic,
+								egui::RichText::new("I").italics(),
+								"composer-format-italic",
+							),
+							(
+								Style::Underline,
+								egui::RichText::new("U").underline(),
+								"composer-format-underline",
+							),
+							(
+								Style::Strikethrough,
+								egui::RichText::new("S").strikethrough(),
+								"composer-format-strike",
+							),
+							(
+								Style::Quote,
+								egui::RichText::new("❞"),
+								"composer-format-quote",
+							),
+							(
+								code,
+								egui::RichText::new("‹›").monospace(),
+								if multiline {
+									"composer-format-code-block"
+								} else {
+									"composer-format-code"
+								},
+							),
+							(
+								Style::Spoiler,
+								egui::RichText::new("◉"),
+								"composer-format-spoiler",
+							),
+						] {
+							let tooltip = crate::i18n::translate(tooltip);
+							let response = ui
+								.add(
+									egui::Button::new(label.size(16.0).color(colors.text))
+										.min_size(egui::vec2(26.0, 28.0))
+										.frame_when_inactive(false)
+										.sense(egui::Sense::CLICK),
+								)
+								.on_hover_text(&tooltip);
+							response.widget_info(|| {
+								egui::WidgetInfo::labeled(egui::Role::Button, true, &tooltip)
+							});
+							if response.clicked() {
+								picked = Some(style);
+							}
+						}
+						picked
+					})
+					.inner
+				})
+				.inner
+		})
+		.inner
 }
 
 #[cfg(test)]
@@ -171,6 +348,15 @@ mod tests {
 		let end = literal.chars().count();
 		assert!(apply(&mut literal, Style::Bold, selection(end - 1, end), 64, true).is_none());
 		assert_eq!(literal, original);
+	}
+
+	#[test]
+	fn quotes_only_selected_lines_and_toggles_with_unicode() {
+		let mut draft = "before\nTiếng Việt\n🙂 next\nafter".to_owned();
+		let range = apply(&mut draft, Style::Quote, selection(8, 20), 64, true).unwrap();
+		assert_eq!(draft, "before\n> Tiếng Việt\n> 🙂 next\nafter");
+		assert!(apply(&mut draft, Style::Quote, Some(range), 0, true).is_some());
+		assert_eq!(draft, "before\nTiếng Việt\n🙂 next\nafter");
 	}
 
 	#[test]
