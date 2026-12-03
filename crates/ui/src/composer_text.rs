@@ -988,6 +988,33 @@ impl Layout {
 		}
 	}
 
+	/// Bounds of the visible selection used to place the formatting toolbar.
+	pub fn selection_anchor(
+		&self,
+		output: &egui::text_edit::TextEditOutput,
+		range: egui::text::CCursorRange,
+		clip: egui::Rect,
+	) -> Option<egui::Rect> {
+		let [start, end] = range.sorted_cursors().map(|cursor| {
+			self.bidi
+				.as_ref()
+				.and_then(|bidi| bidi.caret(cursor.index.0))
+				.map_or_else(
+					|| output.galley.pos_from_cursor(cursor),
+					|(row, x)| egui::Rect::from_x_y_ranges(x..=x, row.y_range()),
+				)
+				.translate(output.galley_pos.to_vec2())
+		});
+		let clip = output.text_clip_rect.intersect(clip);
+		let mut selection = start.union(end);
+		if start.top() != end.top() {
+			selection.min.x = clip.left();
+			selection.max.x = clip.right();
+		}
+		let selection = selection.intersect(clip);
+		selection.is_positive().then_some(selection)
+	}
+
 	/// Paint the caret and selection of a right-to-left draft; `slot` is reserved behind the text.
 	pub fn paint_bidi(
 		&self,
