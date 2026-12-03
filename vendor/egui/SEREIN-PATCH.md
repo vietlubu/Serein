@@ -55,6 +55,7 @@ were renumbered.
 | 0033 | Serein | `egui-wgpu` | Allows `unreachable_code` in the two surface constructors whose `Some(TopmostVisual)` arm is unreachable without the Windows `windows-present-above-child-windows` feature (upstream #9055), so newer rustc builds without warnings. |
 | 0034 | Serein | `egui` | Submenu hover tests the button's clipped `interact_rect` instead of its unclipped `rect`, so a row scrolled out of a height-bounded menu cannot open its submenu. |
 | 0035 | Serein | `egui` | The default theme no longer pins `TextEdit` content to the top left, so single-line fields center their text, hint and cursor as `TextEdit` documents. |
+| 0036 | Serein | `egui` | A `ScrollArea` rubber-band spring ends once the content grows or an explicit offset brings the offset back within bounds, so its velocity no longer coasts as a fling; described below. |
 
 ## Serein patch: RTL shaping metadata
 
@@ -262,6 +263,16 @@ family whose faces share their source's bytes and differ only in that ramp, and 
 text on accent fills in the twin (`design::ink_family`), so labels do not move. Color glyphs
 still skip the transfer, and `egui`'s debug font tweak UI leaves the new field at its default.
 Layout, shaping and atlas budgeting are unchanged.
+
+## Serein patch: rubber-band spring ends at the edge
+
+Patch 0033: `ScrollArea` remembers whether last frame's step left the offset springing back
+past the edge (`State::springing`). If the content grows or the app sets
+`vertical_scroll_offset` before the spring arrives, the offset is back within bounds; the
+spring's velocity is then dropped instead of coasting as a fling. Serein's timeline sets the
+live edge every frame while following, so a reflow that briefly overscrolled used to leave the
+reader drifting a few points after it stopped following. Flings, and a spring step that carries
+the offset back in by itself, keep their velocity.
 
 ## Updating
 
