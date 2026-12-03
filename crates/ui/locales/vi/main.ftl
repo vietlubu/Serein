@@ -5112,6 +5112,14 @@ composer-placeholder = Tin nhắn
 composer-placeholder-channel = Tin nhắn #{ $channel }
 # Context: composer_placeholder
 composer-placeholder-direct = Tin nhắn @{ $name }
+composer-format-bold = In đậm
+composer-format-italic = In nghiêng
+composer-format-underline = Gạch chân
+composer-format-strike = Gạch ngang
+composer-format-quote = Trích dẫn
+composer-format-code = Mã
+composer-format-code-block = Khối mã
+composer-format-spoiler = Ẩn nội dung
 
 # Context: timeline_dm_intro
 timeline-dm-intro = Đây là sự khởi đầu của lịch sử tin nhắn trực tiếp của bạn với { $name }.
