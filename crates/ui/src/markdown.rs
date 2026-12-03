@@ -9,6 +9,8 @@ use unicode_segmentation::UnicodeSegmentation;
 pub(crate) const MAX_INPUT: usize = 8192;
 /// Corners of the plate behind inline code, timestamps, mentions and revealed spoilers.
 pub(crate) const INLINE_PLATE_RADIUS: egui::CornerRadius = egui::CornerRadius::same(4);
+/// Discord sets message text at 1rem on a 1.375rem line.
+const MESSAGE_LINE_HEIGHT: f32 = 1.375;
 const MAX_EVENTS: usize = 512;
 const MAX_DEPTH: usize = 16;
 const MAX_LINKS: usize = 16;
@@ -942,7 +944,7 @@ struct Render<'a> {
 	revealed: &'a mut u32,
 	surface: &'a mut crate::select::Surface,
 	query: &'a str,
-	/// Row height reserved for artwork, so emoji and text share one baseline.
+	/// Message row height (taller with artwork), so text, pills and emoji share one centre line.
 	line: Option<f32>,
 	card_surface: crate::design::MessageCardSurface,
 }
@@ -952,6 +954,16 @@ fn invisible(chr: char) -> bool {
 	chr.is_whitespace()
 		|| chr.is_control()
 		|| matches!(chr, '\u{200b}'..='\u{200f}' | '\u{2060}'..='\u{2064}' | '\u{feff}')
+}
+
+/// Text shorter than the message row grows to it, so text centred in the row lines up
+/// across separately laid out runs, pills and artwork. Decorations follow the font, not the row.
+fn fill_row(ui: &egui::Ui, format: &mut TextFormat, line: f32) {
+	if format.line_height.is_none()
+		&& ui.fonts_mut(|fonts| fonts.row_height(&format.font_id)) < line
+	{
+		format.line_height = Some(line);
+	}
 }
 
 /// Text and background of a role or mass mention: the role's own color, like Discord.
@@ -1824,9 +1836,14 @@ impl Formatted {
 		}
 		// Wrapping rows only grow around widgets placed after the tallest one, so a
 		// mention before an emoji would keep the body line height and ride above the
-		// picture. A zero-width reservation gives every widget on the line the artwork
-		// height first; text is then centred in the same row everywhere.
-		let line = self.artwork.then(|| crate::emoji::inline_size(ui));
+		// picture. A zero-width reservation gives every widget on the line the message
+		// row height (the artwork height when the message has emoji) first; text is
+		// then centred in the same row everywhere.
+		let line = Some(if self.artwork {
+			crate::emoji::inline_size(ui)
+		} else {
+			egui::TextStyle::Body.resolve(ui.style()).size * MESSAGE_LINE_HEIGHT
+		});
 		let mut render = Render {
 			opening,
 			users,
@@ -2663,7 +2680,10 @@ impl Formatted {
 				});
 				continue;
 			}
-			let format = Self::format(ui, &style);
+			let mut format = Self::format(ui, &style);
+			if let Some(line) = render.line {
+				fill_row(ui, &mut format, line);
+			}
 			let mut start = 0;
 			let mut offset = 0;
 			while offset < text.len() {
@@ -3096,20 +3116,11 @@ impl Formatted {
 			}
 			job.sections = sections;
 		}
-		// In a message with inline artwork every row has the artwork's height, so text
-		// centred in it lines up across separately laid out runs and pills. Underlines
-		// and backgrounds follow a glyph's line height: those sections keep the text's
-		// own height and are centred by the taller row instead.
+		// Every row has the message row height (taller with artwork), so text centred in
+		// it lines up across separately laid out runs and pills.
 		if let Some(line) = line {
 			for section in &mut job.sections {
-				let format = &mut section.format;
-				if format.line_height.is_none()
-					&& format.underline == Stroke::NONE
-					&& format.background == egui::Color32::TRANSPARENT
-					&& ui.fonts_mut(|fonts| fonts.row_height(&format.font_id)) < line
-				{
-					format.line_height = Some(line);
-				}
+				fill_row(ui, &mut section.format, line);
 			}
 		}
 		let label = egui::Label::new(job)
