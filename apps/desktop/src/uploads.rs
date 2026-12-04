@@ -981,6 +981,16 @@ impl Uploads {
 	}
 	/// Composer navigation: parks the files staged in the conversation being left and restores
 	/// the destination's, so a selection only ever returns to the scope it was staged in.
+	pub fn channel(&self, generation: u64) -> Option<Id> {
+		self.scope
+			.filter(|(owner, _)| *owner == generation)
+			.map(|(_, channel)| channel)
+	}
+
+	pub fn parked_channels(&self) -> Vec<Id> {
+		self.parked.iter().map(|parked| parked.scope.1).collect()
+	}
+
 	/// A message upload already sent keeps running; a forum post upload, picks and previews are
 	/// dropped, and a lost session or account cancels everything. `keep` rejects parked
 	/// conversations that are gone or no longer viewable.

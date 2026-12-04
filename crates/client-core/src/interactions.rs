@@ -211,6 +211,9 @@ pub struct Interactions {
 	completed: Option<Pending>,
 }
 impl Interactions {
+	pub fn modal_channel(&self) -> Option<Id> {
+		self.modal_channel
+	}
 	pub fn busy(&self) -> bool {
 		self.pending.is_some()
 	}
@@ -474,10 +477,8 @@ impl State {
 		self.revision = self.revision.wrapping_add(1);
 	}
 	pub fn submit_interaction_modal(&mut self, components: Vec<Component>) -> Option<Command> {
-		if !self.interactions_allowed()
-			|| self.interactions.busy()
-			|| self.selected != self.interactions.modal_channel
-		{
+		let channel = self.interactions.modal_channel?;
+		if !self.interactions_allowed() || self.interactions.busy() || !self.showing(channel) {
 			return None;
 		}
 		let modal = self.interactions.modal.as_ref()?;
@@ -492,7 +493,7 @@ impl State {
 			custom_id: modal.custom_id.clone(),
 			components,
 		};
-		self.begin_interaction(modal.application_id, None, 0, data)
+		self.begin_interaction_in(channel, modal.application_id, None, 0, data)
 	}
 	pub fn dismiss_interaction_modal(&mut self) {
 		if !self.interactions.busy() {
@@ -656,12 +657,18 @@ impl State {
 					.pending
 					.as_ref()
 					.or(self.interactions.completed.as_ref());
-				if !pending.is_some_and(|p| {
-					pending_matches(p, nonce.as_deref(), id)
-						&& p.application == modal.application_id
-						&& Some(p.channel) == self.selected
-						&& Instant::now() < p.deadline
-				}) || modal.id.0 == 0
+				let Some(channel) = pending
+					.filter(|p| {
+						pending_matches(p, nonce.as_deref(), id)
+							&& p.application == modal.application_id
+							&& self.showing(p.channel)
+							&& Instant::now() < p.deadline
+					})
+					.map(|p| p.channel)
+				else {
+					return Ok(());
+				};
+				if modal.id.0 == 0
 					|| modal.title.chars().count() > 45
 					|| modal.custom_id.is_empty()
 					|| modal.custom_id.chars().count() > 100
@@ -671,7 +678,7 @@ impl State {
 				}
 				self.interactions.pending = None;
 				self.interactions.completed = None;
-				self.interactions.modal_channel = self.selected;
+				self.interactions.modal_channel = Some(channel);
 				self.interactions.modal = Some(*modal);
 				self.interactions.error = None;
 			}
