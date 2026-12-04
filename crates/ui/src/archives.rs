@@ -46,7 +46,7 @@ impl ArchivesUi {
 		.show_with_toolbar(
 			ctx,
 			|d| {
-				d.content(|ui| {
+				d.scroll(100.0, |ui| {
 					let colors = crate::design::palette(ui);
 					let shown: Vec<_> = active
 						.iter()
@@ -68,17 +68,13 @@ impl ArchivesUi {
 								"archives-show-no-active-thread-matches-this-search",
 							);
 						}
-						egui::ScrollArea::vertical()
-							.id_salt(("active-threads", parent))
-							.max_height(236.0)
-							.show(ui, |ui| {
-								for thread in &shown {
-									let card = thread_card(ui, state, thread, avatars, &colors);
-									if card.clicked() {
-										active_target = Some(thread.id);
-									}
+						for thread in &shown {
+							ui.push_id(thread.id, |ui| {
+								if thread_card(ui, state, thread, avatars, &colors).clicked() {
+									active_target = Some(thread.id);
 								}
 							});
+						}
 						ui.add_space(12.0);
 					}
 					ui.horizontal(|ui| {
@@ -182,7 +178,6 @@ impl ArchivesUi {
 								gap: CARD_GAP,
 								lines: 0,
 							},
-							// The older list holds about four cards before it scrolls.
 							4,
 						);
 					}
@@ -192,22 +187,15 @@ impl ArchivesUi {
 							.iter()
 							.filter(|thread| matches(&thread.name))
 							.collect();
-						egui::ScrollArea::vertical()
-							.id_salt(("archive-page", view.request))
-							.max_height(300.0)
-							.show_rows(ui, CARD_HEIGHT + CARD_GAP, older.len(), |ui, range| {
-								for thread in &older[range] {
-									ui.push_id(thread.id, |ui| {
-										ui.add_enabled_ui(allowed && !view.loading, |ui| {
-											if thread_card(ui, state, thread, avatars, &colors)
-												.clicked()
-											{
-												target = Some(thread.id);
-											}
-										});
-									});
-								}
+						for thread in &older {
+							ui.push_id(("older", thread.id), |ui| {
+								ui.add_enabled_ui(allowed && !view.loading, |ui| {
+									if thread_card(ui, state, thread, avatars, &colors).clicked() {
+										target = Some(thread.id);
+									}
+								});
 							});
+						}
 						if older.is_empty() && !view.loading {
 							crate::dialog::hint(
 								ui,
@@ -286,15 +274,15 @@ impl ArchivesUi {
 	}
 }
 
-const CARD_HEIGHT: f32 = 64.0;
-const CARD_GAP: f32 = 8.0;
+const CARD_HEIGHT: f32 = 54.0;
+const CARD_GAP: f32 = 4.0;
 
 fn section(ui: &mut egui::Ui, label: &str, colors: &crate::design::Palette) {
 	ui.label(crate::design::semibold(ui, label, 12.0).color(colors.muted));
 	ui.add_space(6.0);
 }
 
-/// Discord-style thread card: bold name, who started it (when the starter message is in the
+/// Thread card: bold name, who started it (when the starter message is in the
 /// open channel) and relative activity. The whole card opens the thread.
 fn thread_card(
 	ui: &mut egui::Ui,

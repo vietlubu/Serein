@@ -7,6 +7,7 @@ use crate::icons::Icon;
 use egui::text::{LayoutJob, TextFormat};
 use egui::{Color32, FontId, Rect, RichText, Sense, Stroke};
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use std::borrow::Cow;
 
 pub const MAX_PREVIEW_BYTES: u64 = 512 * 1024;
 pub const MAX_DIAGRAMS: usize = 16;
@@ -154,7 +155,8 @@ pub fn parse(filename: &str, bytes: &[u8]) -> Result<Document, &'static str> {
 		let mut builder = Builder::default();
 		let options =
 			Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
-		for event in Parser::new_ext(&document.text, options) {
+		let markdown = join_spaced_tables(&document.text, options);
+		for event in Parser::new_ext(&markdown, options) {
 			if !builder.event(event) {
 				break;
 			}
@@ -164,6 +166,101 @@ pub fn parse(filename: &str, bytes: &[u8]) -> Result<Document, &'static str> {
 		document.truncated = builder.truncated;
 	}
 	Ok(document)
+}
+
+/// Join blank lines inside an explicitly pipe-delimited table. Keep the source tab verbatim.
+fn join_spaced_tables(source: &str, options: Options) -> Cow<'_, str> {
+	let mut offset = 0;
+	let lines: Vec<_> = source
+		.split_inclusive('\n')
+		.map(|line| {
+			let start = offset;
+			offset += line.len();
+			(start, line)
+		})
+		.filter(|(_, line)| !line.trim().is_empty())
+		.collect();
+	if !lines.windows(2).any(|pair| {
+		pair[0].1.starts_with('|')
+			&& pair[1].1.starts_with('|')
+			&& pair[0].0 + pair[0].1.len() < pair[1].0
+	}) {
+		return Cow::Borrowed(source);
+	}
+
+	let protected: Vec<_> = Parser::new_ext(source, options)
+		.into_offset_iter()
+		.filter_map(|(event, range)| {
+			matches!(event, Event::Start(Tag::CodeBlock(_) | Tag::HtmlBlock)).then_some(range)
+		})
+		.collect();
+	let row = |(start, line): (usize, &str)| {
+		let index = protected.partition_point(|range| range.end <= start);
+		if protected
+			.get(index)
+			.is_some_and(|range| range.contains(&start))
+		{
+			return None;
+		}
+		let content = line.trim_end().strip_prefix('|')?.strip_suffix('|')?;
+		let columns = 1 + content
+			.match_indices('|')
+			.filter(|(index, _)| {
+				content.as_bytes()[..*index]
+					.iter()
+					.rev()
+					.take_while(|&&b| b == b'\\')
+					.count() % 2 == 0
+			})
+			.count();
+		let delimiter = content.split('|').all(|cell| {
+			let cell = cell.trim();
+			let cell = cell.strip_prefix(':').unwrap_or(cell);
+			let cell = cell.strip_suffix(':').unwrap_or(cell);
+			!cell.is_empty() && cell.bytes().all(|b| b == b'-')
+		});
+		Some((columns, delimiter))
+	};
+	let mut cuts = Vec::new();
+	let mut index = 0;
+	while index + 1 < lines.len() {
+		let (Some((columns, false)), Some((delimiter_columns, true))) =
+			(row(lines[index]), row(lines[index + 1]))
+		else {
+			index += 1;
+			continue;
+		};
+		if columns != delimiter_columns {
+			index += 1;
+			continue;
+		}
+		let start = index;
+		index += 2;
+		while index < lines.len()
+			&& row(lines[index]) == Some((columns, false))
+			// A header followed by its own separator belongs to a new table.
+			&& lines.get(index + 1).copied().and_then(row) != Some((columns, true))
+		{
+			index += 1;
+		}
+		for pair in lines[start..index].windows(2) {
+			let after_row = pair[0].0 + pair[0].1.len();
+			if after_row < pair[1].0 {
+				cuts.push(after_row..pair[1].0);
+			}
+		}
+	}
+	if cuts.is_empty() {
+		return Cow::Borrowed(source);
+	}
+	let mut joined = String::with_capacity(source.len());
+	let mut from = 0;
+	for cut in cuts {
+		joined.push_str(&source[from..cut.start]);
+		from = cut.end;
+	}
+	joined.push_str(&source[from..]);
+	Cow::Owned(joined)
 }
 
 #[derive(Default)]
@@ -515,7 +612,11 @@ impl TextPreviewUi {
 }
 
 const TOP: f32 = 56.0;
-const MUTED: Color32 = Color32::from_gray(150);
+const PANEL: Color32 = Color32::from_rgb(36, 39, 46);
+const TEXT: Color32 = Color32::from_gray(234);
+const MUTED: Color32 = Color32::from_gray(181);
+const BORDER: Color32 = Color32::from_rgb(72, 78, 92);
+const CODE: Color32 = Color32::from_rgb(53, 59, 73);
 
 pub fn viewer(
 	ui: &mut egui::Ui,
@@ -550,14 +651,20 @@ pub fn viewer(
 	}
 	let overlay = egui::Modal::new(modal)
 		.area(egui::Modal::default_area(modal).anchor(egui::Align2::LEFT_TOP, egui::Vec2::ZERO))
-		.backdrop_color(Color32::from_black_alpha(236))
+		.backdrop_color(Color32::from_black_alpha(110))
 		.frame(egui::Frame::NONE)
 		.show(ui.ctx(), |ui| {
 			ui.set_min_size(size);
 			ui.set_max_size(size);
-			*ui.visuals_mut() = egui::Visuals::dark();
+			let mut visuals = egui::Visuals::dark();
+			visuals.override_text_color = Some(TEXT);
+			visuals.weak_text_color = Some(MUTED);
+			visuals.hyperlink_color = Color32::from_rgb(149, 200, 255);
+			visuals.code.bg_color = CODE;
+			*ui.visuals_mut() = visuals;
 			let (full, backdrop) = ui.allocate_exact_size(size, Sense::click());
 			let bar = Rect::from_min_size(full.min, egui::vec2(full.width(), TOP));
+			ui.painter().rect_filled(bar, 0.0, PANEL);
 			let markdown = matches!(
 				&open.state,
 				State::Ready { document, .. } if matches!(document.format, Format::Markdown)
@@ -657,7 +764,8 @@ pub fn viewer(
 			ui.interact(panel, modal.with("panel"), Sense::click());
 			ui.scope_builder(egui::UiBuilder::new().max_rect(panel), |ui| {
 				egui::Frame::new()
-					.fill(Color32::from_gray(24))
+					.fill(PANEL)
+					.stroke(Stroke::new(1.0, BORDER))
 					.corner_radius(8)
 					.inner_margin(24)
 					.show(ui, |ui| {
@@ -842,29 +950,7 @@ fn draw_block(
 						DiagramSlot::Pending(..) => {}
 					}
 				}
-				BlockKind::Table { header, rows } => {
-					egui::ScrollArea::horizontal()
-						.id_salt(("text-preview-table-scroll", index))
-						.show(ui, |ui| {
-							egui::Grid::new(("text-preview-table", index))
-								.striped(true)
-								.spacing([16.0, 6.0])
-								.show(ui, |ui| {
-									if !header.is_empty() {
-										for cell in header {
-											text(ui, cell, 15.0, true, opening);
-										}
-										ui.end_row();
-									}
-									for row in rows {
-										for cell in row {
-											text(ui, cell, 15.0, false, opening);
-										}
-										ui.end_row();
-									}
-								});
-						});
-				}
+				BlockKind::Table { header, rows } => table(ui, header, rows, opening),
 				BlockKind::Rule => {
 					ui.separator();
 				}
@@ -881,6 +967,73 @@ fn draw_block(
 		6.0
 	} else {
 		8.0
+	});
+}
+
+fn table(
+	ui: &mut egui::Ui,
+	header: &[Vec<Span>],
+	rows: &[Vec<Vec<Span>>],
+	opening: &mut Option<String>,
+) {
+	// Measure each row at its final column width. A Grid initially gives wrapping labels
+	// a tiny provisional width, which also makes the cached block height unreliable.
+	let columns = header.len();
+	if columns == 0 {
+		return;
+	}
+	let column_width = (ui.available_width() / columns as f32).max(144.0).floor();
+	let table_width = column_width * columns as f32;
+	egui::ScrollArea::horizontal().show(ui, |ui| {
+		ui.set_min_width(table_width);
+		ui.spacing_mut().item_spacing = egui::Vec2::ZERO;
+		for (index, row) in std::iter::once(header)
+			.chain(rows.iter().map(Vec::as_slice))
+			.enumerate()
+		{
+			let background = ui.painter().add(egui::Shape::Noop);
+			let rect = ui
+				.horizontal_top(|ui| {
+					for column in 0..columns {
+						ui.allocate_ui_with_layout(
+							egui::vec2(column_width, 30.0),
+							egui::Layout::top_down(egui::Align::Min),
+							|ui| {
+								ui.set_width(column_width);
+								egui::Frame::new()
+									.inner_margin(egui::Margin::symmetric(10, 6))
+									.show(ui, |ui| {
+										ui.set_width(column_width - 20.0);
+										if let Some(cell) = row.get(column) {
+											text(ui, cell, 15.0, index == 0, opening);
+										}
+									});
+							},
+						);
+					}
+				})
+				.response
+				.rect;
+			let fill = match index {
+				0 => Color32::from_rgb(53, 59, 73),
+				index if index % 2 == 0 => Color32::from_rgb(43, 47, 56),
+				_ => PANEL,
+			};
+			ui.painter()
+				.set(background, egui::Shape::rect_filled(rect, 0.0, fill));
+			let stroke = Stroke::new(1.0, BORDER);
+			if index == 0 {
+				ui.painter().hline(rect.x_range(), rect.top(), stroke);
+			}
+			ui.painter().hline(rect.x_range(), rect.bottom(), stroke);
+			for column in 0..=columns {
+				ui.painter().vline(
+					rect.left() + column_width * column as f32,
+					rect.y_range(),
+					stroke,
+				);
+			}
+		}
 	});
 }
 
@@ -913,7 +1066,11 @@ fn text(ui: &mut egui::Ui, spans: &[Span], size: f32, strong: bool, opening: &mu
 				}
 				match &span.link {
 					Some(url) => {
-						if ui.link(rich).on_hover_text(url).clicked() {
+						if ui
+							.link(rich.color(ui.visuals().hyperlink_color))
+							.on_hover_text(url)
+							.clicked()
+						{
 							*opening = Some(url.clone());
 						}
 					}
@@ -1055,6 +1212,49 @@ mod tests {
 			BlockKind::Paragraph(spans) | BlockKind::Heading(_, spans) => spans.as_slice(),
 			_ => &[],
 		})
+	}
+
+	#[test]
+	fn spaced_markdown_table_preserves_unicode_inline_code_and_raw_source() {
+		let source = "## Lỗi\n\n\
+			| Trường hợp | Response |\n\n\
+			| --- | --- |\n\n\
+			| Thiếu key `shared_note` | 422 |\n\n\
+			| Không có quyền | 403 `NOT_ALLOW` |\n\n\
+			| Project không tồn tại | 400 `PROJECT_NOT_FOUND` |\n\n\
+			Phần tiếp theo.";
+		let document = parse("a.md", source.as_bytes()).unwrap();
+		assert_eq!(document.text, source);
+		let [heading, table, paragraph] = document.blocks.as_slice() else {
+			panic!("expected a heading, one table and a paragraph");
+		};
+		assert!(matches!(heading.kind, BlockKind::Heading(2, _)));
+		assert!(matches!(paragraph.kind, BlockKind::Paragraph(_)));
+		let BlockKind::Table { header, rows } = &table.kind else {
+			panic!("expected a Markdown table");
+		};
+		assert_eq!(header[0][0].text, "Trường hợp");
+		assert_eq!(rows.len(), 3);
+		assert!(
+			rows[0][0]
+				.iter()
+				.any(|span| span.style.code && span.text == "shared_note")
+		);
+		assert!(
+			rows[2][1]
+				.iter()
+				.any(|span| span.style.code && span.text == "PROJECT_NOT_FOUND")
+		);
+	}
+
+	#[test]
+	fn spaced_pipe_rows_inside_code_keep_their_blank_lines() {
+		let content = "| A | B |\n\n| --- | --- |\n\n| x | y |\n";
+		let source = format!("```text\n{content}```\n");
+		let document = parse("a.md", source.as_bytes()).unwrap();
+		assert!(
+			matches!(&document.blocks[0].kind, BlockKind::Code { code, .. } if code == content)
+		);
 	}
 
 	#[test]

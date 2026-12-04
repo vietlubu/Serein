@@ -21,6 +21,17 @@ pub struct View {
 }
 
 impl State {
+	/// The channel whose thread list the conversation header can open.
+	pub fn thread_list_parent(&self, channel: Id) -> Option<Id> {
+		let channel = self.channel(channel)?;
+		channel.guild?;
+		match channel.kind {
+			0 | 5 | 15 | 16 => Some(channel.id),
+			10..=12 if self.is_thread_channel(channel.id) => channel.parent_id,
+			_ => None,
+		}
+	}
+
 	pub fn can_archive(&self, parent: Id, kind: Kind) -> bool {
 		self.auth == AuthState::Authenticated
 			&& self.gateway_connected
@@ -830,6 +841,21 @@ mod tests {
 				"Newest activity first, current archived-thread transient and other parents excluded"
 			);
 		}
+	}
+
+	#[test]
+	fn thread_list_uses_the_parent_even_for_an_open_archived_thread() {
+		let mut state = state();
+		state.channels.extend([
+			channel(30, Some(Id(10)), 11),
+			channel(31, Some(Id(999)), 11),
+		]);
+		state.selected = Some(Id(30));
+		state.archived_thread = Some(Id(30));
+
+		assert_eq!(state.thread_list_parent(Id(30)), Some(Id(10)));
+		assert_eq!(state.thread_list_parent(Id(10)), Some(Id(10)));
+		assert_eq!(state.thread_list_parent(Id(31)), None);
 	}
 
 	#[test]
