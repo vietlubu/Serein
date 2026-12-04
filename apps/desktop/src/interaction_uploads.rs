@@ -11,7 +11,9 @@ impl Desktop {
 	pub(crate) fn poll_interaction_files(&mut self, ctx: &eframe::egui::Context) {
 		let scope = self.state.interactions.modal.as_ref().and_then(|modal| {
 			self.state
-				.selected
+				.interactions
+				.modal_channel()
+				.filter(|channel| self.state.showing(*channel))
 				.map(|channel| (self.state.generation, modal.id, channel))
 		});
 		if self.interaction_files.scope != scope {
@@ -32,7 +34,12 @@ impl Desktop {
 		}
 		let mut offset = 0;
 		for (custom_id, uploads) in &mut self.interaction_files.fields {
-			uploads.poll(self.state.generation, self.state.selected, allowed, ctx);
+			uploads.poll(
+				self.state.generation,
+				scope.map(|(_, _, channel)| channel),
+				allowed,
+				ctx,
+			);
 			let files = uploads.files();
 			let count = files.len();
 			self.messaging.set_interaction_files(
@@ -105,9 +112,12 @@ impl Desktop {
 		}
 	}
 	pub(crate) fn interaction_upload(&mut self, command: Command) {
-		let channel = self.state.selected;
+		let Command::Interaction(request) = &command else {
+			return;
+		};
+		let channel = request.channel_id;
 		let mut sources = vec![];
-		if let Some(channel) = channel {
+		if self.state.showing(channel) {
 			for (_, uploads) in &mut self.interaction_files.fields {
 				if let Some(mut selected) = uploads.take_source(self.state.generation, channel) {
 					sources.append(&mut selected);

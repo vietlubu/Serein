@@ -140,6 +140,9 @@ pub struct Interactions {
 	completed: Option<Pending>,
 }
 impl Interactions {
+	pub fn modal_channel(&self) -> Option<Id> {
+		self.modal_channel
+	}
 	pub fn busy(&self) -> bool {
 		self.pending.is_some()
 	}
@@ -303,7 +306,22 @@ impl State {
 		message_flags: u64,
 		data: Data,
 	) -> Option<Command> {
-		let channel_id = self.selected?;
+		self.begin_interaction_in(
+			self.selected?,
+			application_id,
+			message_id,
+			message_flags,
+			data,
+		)
+	}
+	pub(crate) fn begin_interaction_in(
+		&mut self,
+		channel_id: Id,
+		application_id: Id,
+		message_id: Option<Id>,
+		message_flags: u64,
+		data: Data,
+	) -> Option<Command> {
 		let guild_id = self.channel(channel_id)?.guild;
 		self.interactions.sequence = self.interactions.sequence.wrapping_add(1);
 		let request = self.interactions.sequence;
@@ -336,10 +354,8 @@ impl State {
 		}))
 	}
 	pub fn submit_interaction_modal(&mut self, components: Vec<Component>) -> Option<Command> {
-		if !self.interactions_allowed()
-			|| self.interactions.busy()
-			|| self.selected != self.interactions.modal_channel
-		{
+		let channel = self.interactions.modal_channel?;
+		if !self.interactions_allowed() || self.interactions.busy() || !self.showing(channel) {
 			return None;
 		}
 		let modal = self.interactions.modal.as_ref()?;
@@ -354,7 +370,7 @@ impl State {
 			custom_id: modal.custom_id.clone(),
 			components,
 		};
-		self.begin_interaction(modal.application_id, None, 0, data)
+		self.begin_interaction_in(channel, modal.application_id, None, 0, data)
 	}
 	pub fn dismiss_interaction_modal(&mut self) {
 		if !self.interactions.busy() {
@@ -496,12 +512,18 @@ impl State {
 					.pending
 					.as_ref()
 					.or(self.interactions.completed.as_ref());
-				if !pending.is_some_and(|p| {
-					p.nonce == nonce
-						&& p.application == modal.application_id
-						&& Some(p.channel) == self.selected
-						&& Instant::now() < p.deadline
-				}) || modal.id.0 == 0
+				let Some(channel) = pending
+					.filter(|p| {
+						p.nonce == nonce
+							&& p.application == modal.application_id
+							&& self.showing(p.channel)
+							&& Instant::now() < p.deadline
+					})
+					.map(|p| p.channel)
+				else {
+					return Ok(());
+				};
+				if modal.id.0 == 0
 					|| modal.title.chars().count() > 45
 					|| modal.custom_id.is_empty()
 					|| modal.custom_id.chars().count() > 100
@@ -511,7 +533,7 @@ impl State {
 				}
 				self.interactions.pending = None;
 				self.interactions.completed = None;
-				self.interactions.modal_channel = self.selected;
+				self.interactions.modal_channel = Some(channel);
 				self.interactions.modal = Some(*modal);
 				self.interactions.error = None;
 			}

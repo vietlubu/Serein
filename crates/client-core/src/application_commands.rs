@@ -119,7 +119,7 @@ impl State {
 		self.auth == AuthState::Authenticated
 			&& self.gateway_connected
 			&& self.freshness != Freshness::Unavailable
-			&& self.selected == Some(channel)
+			&& self.showing(channel)
 			&& self.can_compose(channel)
 			&& self.channel(channel).is_some_and(|c| {
 				c.supports_text()
@@ -221,6 +221,15 @@ impl State {
 		values: &[(String, String)],
 	) -> Result<Command, &'static str> {
 		let channel = self.selected.ok_or("Choose a conversation first")?;
+		self.prepare_application_command_in(channel, command_id, path, values)
+	}
+	pub fn prepare_application_command_in(
+		&mut self,
+		channel: Id,
+		command_id: Id,
+		path: &[String],
+		values: &[(String, String)],
+	) -> Result<Command, &'static str> {
 		if !self.can_request_application_commands(channel) || !self.interactions_allowed() {
 			return Err("Application commands are unavailable in this conversation");
 		}
@@ -260,7 +269,8 @@ impl State {
 			}
 		}
 		let application = command.application_id;
-		self.begin_interaction(
+		self.begin_interaction_in(
+			channel,
 			application,
 			None,
 			0,

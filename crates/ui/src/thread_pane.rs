@@ -1,5 +1,8 @@
 //! Discord-style thread peek beside the parent channel: message rows with the main chat's actions and a composer with replies, edits, `@` suggestions, a multi-line input and the emoji/GIF picker.
-use crate::{design, icons, shortcuts::ShortcutView, timeline::TimelineView};
+use crate::{
+	composer_text, design, formatting, icons, shortcuts::ShortcutView, timeline::TimelineView,
+	timestamp_picker,
+};
 use client_core::{Command, State};
 use egui::RichText;
 use model::{Id, Message};
@@ -16,6 +19,9 @@ pub(super) struct ThreadPaneUi {
 	lookup: crate::member_search::Search,
 	layout: crate::composer_text::Layout,
 	emoji: crate::emoji_picker::Picker,
+	timestamp: timestamp_picker::Picker,
+	slash: crate::slash_commands::Menu,
+	slash_lookup: crate::member_search::Search,
 	/// Returns focus to the input after a pick closes the picker.
 	refocus: bool,
 	/// The message the composer edits: channel and id.
@@ -47,6 +53,8 @@ impl ThreadPaneUi {
 			self.formats = Default::default();
 			self.mentions = Default::default();
 			self.layout = Default::default();
+			self.timestamp = Default::default();
+			self.slash = Default::default();
 			self.editing = None;
 			self.saved_draft = None;
 			self.reply = None;
@@ -69,6 +77,29 @@ impl ThreadPaneUi {
 		Some((self.thread?, text)).filter(|(_, text)| !text.trim().is_empty())
 	}
 
+	pub fn append_link(&mut self, state: &State, thread: Id, link: &str) -> bool {
+		if self.thread != Some(thread) {
+			return false;
+		}
+		let draft = self.saved_draft.as_mut().unwrap_or(&mut self.draft);
+		let Some(updated) = crate::external_upload::link_draft(state, draft, link) else {
+			return false;
+		};
+		*draft = updated;
+		self.draft_edited = true;
+		true
+	}
+
+	pub fn clear_unsent(&mut self, thread: Id, source: &str) {
+		if self.unsent() == Some((thread, source)) {
+			if let Some(saved) = &mut self.saved_draft {
+				saved.clear();
+			} else {
+				self.draft.clear();
+			}
+		}
+	}
+
 	pub fn origin(&self) -> Option<Id> {
 		self.origin
 	}
@@ -78,19 +109,12 @@ impl ThreadPaneUi {
 		self.draft = self.saved_draft.take().unwrap_or_default();
 	}
 
-	#[allow(clippy::too_many_arguments)]
 	pub fn show(
 		&mut self,
 		ui: &mut egui::Ui,
 		state: &mut State,
 		commands: &mut Vec<Command>,
-		avatars: &mut crate::avatars::Avatars,
-		profile: &mut crate::profiles::ProfileSession,
-		channel_menu: &mut crate::channel_menu::ChannelMenu,
-		timeline: &mut TimelineView,
-		view: ShortcutView<'_>,
-		hide_nitro_emojis: bool,
-		keybinds: &model::Keybinds,
+		host: &mut crate::MessagingUi,
 	) {
 		let Some(thread) = state.thread_pane().map(|pane| pane.thread) else {
 			return;
@@ -151,7 +175,14 @@ impl ThreadPaneUi {
 							&crate::i18n::translate("thread-pane-close"),
 						)
 						.clicked();
-						channel_menu.thread_dropdown(ui, state, &channel, view, true);
+						let shortcuts = host.shortcuts_available(state);
+						host.channel_menu.thread_dropdown(
+							ui,
+							state,
+							&channel,
+							ShortcutView::new(&host.channel_preferences, shortcuts),
+							true,
+						);
 						ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
 							let name = ui
 								.add(
@@ -174,6 +205,11 @@ impl ThreadPaneUi {
 				});
 			});
 		let input_id = egui::Id::unique(("thread-pane-input", thread));
+		let files = if self.editing.is_none() && host.has_staged_files(state, thread) {
+			host.selected_files()
+		} else {
+			Vec::new()
+		};
 		egui::Panel::bottom("thread-pane-composer")
 			.show_separator_line(false)
 			.frame(egui::Frame::new().inner_margin(egui::Margin {
@@ -183,418 +219,12 @@ impl ThreadPaneUi {
 				bottom: 8,
 			}))
 			.show(ui, |ui| {
-				let mut ime_frame = self.composing;
-				ui.input(|input| {
-					for event in &input.events {
-						if let egui::Event::Ime(event) = event {
-							ime_frame = true;
-							self.composing = matches!(
-								event,
-								egui::ImeEvent::Preedit { text, .. } if !text.is_empty()
-							);
-						}
-					}
-				});
-				let ctx = ui.ctx().clone();
-				if std::mem::take(&mut self.refocus) {
-					ctx.memory_mut(|m| m.request_focus(input_id));
-				}
-				// Suggestion rows can take focus on press; keep the input alive until release.
-				let pointer = self.mentions.pointer_interacting(&ctx, thread);
-				if pointer && !ime_frame {
-					ctx.memory_mut(|memory| memory.request_focus(input_id));
-				}
-				let enabled = !ime_frame
-					&& state.can_send_to(thread)
-					&& ctx.memory(|m| m.has_focus(input_id));
-				let users = if enabled || self.draft.contains("<@") {
-					crate::mentions::known_users(state, thread)
-				} else {
-					Vec::new()
-				};
-				let cursor = egui::text_edit::TextEditState::load(&ctx, input_id)
-					.and_then(|s| s.cursor.char_range())
-					.filter(|r| r.is_empty())
-					.map(|r| r.primary.index.0);
-				self.mentions.hide_nitro_emojis = hide_nitro_emojis;
-				if std::mem::take(&mut self.mentions.retry_games) {
-					state.game_mentions.status = client_core::game_mentions::Status::Idle;
-				}
-				self.mentions.refresh(
-					state,
-					thread,
-					&self.draft,
-					cursor.filter(|_| enabled),
-					&users,
-				);
-				if state.game_mentions.status == client_core::game_mentions::Status::Idle
-					&& (self.mentions.needs_games() || self.draft.contains("<@$"))
-				{
-					state.game_mentions.request();
-					ctx.request_repaint();
-				}
-				if enabled && let Some(pick) = self.mentions.keys(&ctx) {
-					self.accept(&ctx, input_id, pick, state.content_limit());
-				}
-				if enabled && self.mentions.claims_tab() {
-					// egui moves focus on unclaimed Tab before the menu can consume it.
-					ctx.memory_mut(|m| {
-						m.set_focus_lock_filter(
-							input_id,
-							egui::EventFilter {
-								tab: true,
-								horizontal_arrows: true,
-								vertical_arrows: true,
-								escape: false,
-							},
-						)
-					});
-				}
-				let enter = !ime_frame
-					&& ctx.memory(|m| m.has_focus(input_id))
-					&& ctx.input_mut(|i| {
-						keybinds
-							.chords(model::KeybindAction::SendMessage)
-							.any(|chord| crate::keybinds::pressed_exact(i, chord))
-					});
-				let mass =
-					state.permission(thread, model::permissions::MENTION_EVERYONE) == Some(true);
-				if !ime_frame
-					&& ctx.input(|i| {
-						i.key_pressed(egui::Key::Backspace) || i.key_pressed(egui::Key::Delete)
-					}) {
-					self.layout.galley_games(
-						ui,
-						&self.draft,
-						ui.available_width(),
-						&users,
-						crate::mentions::known_roles(state, thread),
-						&state.channels,
-						&state.game_mentions,
-						mass,
-						avatars,
-						state.demo,
-					);
-					self.layout.select_deleted_inline(&ctx, input_id);
-				}
-				// Reply/edit context sits flush on top of the input, like the main composer.
-				let frame = ui.scope(|ui| {
-					ui.spacing_mut().item_spacing.y = 0.0;
-					let capped = if self.editing.is_some() {
-						crate::composer_cap(ui, &colors, |ui| {
-							ui.label(
-								RichText::new(crate::i18n::translate(
-									"lib-ime-updates-text-editing-message",
-								))
-								.size(13.0)
-								.color(colors.muted),
-							);
-							ui.with_layout(
-								egui::Layout::right_to_left(egui::Align::Center),
-								|ui| {
-									cancel |= icons::button(
-										ui,
-										icons::Icon::Close,
-										22.0,
-										&crate::i18n::translate("lib-ime-updates-text-cancel-edit"),
-									)
-									.clicked();
-								},
-							);
-						});
-						true
-					} else if let Some(reply) = self.reply.as_mut() {
-						let author = state
-							.message(reply.target())
-							.map(|m| state.message_author_name(m).to_owned())
-							.unwrap_or_default();
-						crate::composer_cap(ui, &colors, |ui| {
-							ui.spacing_mut().item_spacing.x = 0.0;
-							ui.label(
-								RichText::new(crate::i18n::translate(
-									"lib-ime-updates-text-replying-to",
-								))
-								.size(13.0)
-								.color(colors.muted),
-							);
-							ui.add_space(4.0);
-							ui.label(design::semibold(ui, author, 13.0).color(colors.text_strong));
-							ui.with_layout(
-								egui::Layout::right_to_left(egui::Align::Center),
-								|ui| {
-									ui.spacing_mut().item_spacing.x = 6.0;
-									cancel |= icons::button(
-										ui,
-										icons::Icon::Close,
-										22.0,
-										&crate::i18n::translate(
-											"lib-ime-updates-text-cancel-reply",
-										),
-									)
-									.clicked();
-									crate::mention_switch(ui, &colors, &mut reply.mention);
-								},
-							);
-						});
-						true
-					} else {
-						false
-					};
-					design::glass_frame(ui, colors.raised, egui::Margin::symmetric(10, 6))
-						.corner_radius(if capped {
-							egui::CornerRadius {
-								nw: 0,
-								ne: 0,
-								sw: 8,
-								se: 8,
-							}
-						} else {
-							egui::CornerRadius::same(8)
-						})
-						.show(ui, |ui| {
-							ui.add_enabled_ui(state.can_send_to(thread), |ui| {
-								let limit = state.content_limit();
-								let count = self.draft.chars().count();
-								let can_send = state.can_send_to(thread)
-									&& count <= limit && (self.editing.is_some()
-									|| !self.draft.trim().is_empty());
-								ui.horizontal(|ui| {
-									ui.spacing_mut().item_spacing.x = 8.0;
-									ui.with_layout(
-										egui::Layout::right_to_left(egui::Align::Center),
-										|ui| {
-											ui.spacing_mut().item_spacing.x = 4.0;
-											let send_button = ui
-												.add_enabled_ui(can_send, |ui| {
-													icons::button(
-														ui,
-														icons::Icon::Send,
-														28.0,
-														&crate::i18n::translate(
-															if self.editing.is_some() {
-																"lib-ime-updates-text-save-edit"
-															} else {
-																"lib-ime-updates-text-send-message"
-															},
-														),
-													)
-												})
-												.inner;
-											let send = enter || send_button.clicked();
-											if count + 200 >= limit {
-												ui.label(
-													RichText::new(format!(
-														"{}",
-														limit.saturating_sub(count)
-													))
-													.size(11.0)
-													.color(if count >= limit {
-														colors.danger
-													} else {
-														colors.muted
-													}),
-												);
-											}
-											let pick = ui
-												.add_enabled_ui(!ime_frame, |ui| {
-													self.emoji.hide_nitro_emojis =
-														hide_nitro_emojis;
-													self.emoji
-														.show(ui, state, thread, avatars, commands)
-												})
-												.inner;
-											if pick.is_some() && !self.emoji.is_open() {
-												self.refocus = true;
-												ctx.request_repaint();
-											}
-											match pick {
-												Some(crate::emoji_picker::Pick::Insert(text)) => {
-													let range =
-														egui::text_edit::TextEditState::load(
-															&ctx, input_id,
-														)
-														.and_then(|s| s.cursor.char_range());
-													match crate::emoji_picker::insert_with_limit(
-														&mut self.draft,
-														&text,
-														range,
-														limit * 4,
-														limit,
-													) {
-														Some(cursor) => {
-															self.draft_edited |=
-																self.editing.is_none();
-															place_caret(&ctx, input_id, cursor)
-														}
-														None => {
-															state.status = "Emoji will not fit. Shorten this message or free draft space.";
-														}
-													}
-												}
-												// A chosen GIF is its own message; the typed draft stays untouched.
-												Some(crate::emoji_picker::Pick::Send(url)) => {
-													if self.editing.is_some() {
-														state.status = "Finish or cancel the edit before sending a GIF.";
-													} else if let Some(command) =
-														state.prepare_text_send_to(thread, &url)
-													{
-														commands.push(command);
-													}
-												}
-												// Core sends stickers only to the selected channel.
-												Some(crate::emoji_picker::Pick::Sticker(_)) => {
-													state.status = "Stickers can only be sent from the main composer.";
-												}
-												Some(
-													crate::emoji_picker::Pick::React(..)
-													| crate::emoji_picker::Pick::Choose(_),
-												)
-												| None => {}
-											}
-											ui.with_layout(
-												egui::Layout::left_to_right(egui::Align::Center),
-												|ui| {
-													// A top-down column, as in the main composer: the centered row
-													// layout would stretch the input to the scroll area's minimum height.
-													let mut output = ui
-														.vertical(|ui| {
-															ui.set_width(ui.available_width());
-															egui::ScrollArea::vertical()
-																.id_salt((input_id, "scroll"))
-																.max_height(
-																	ctx.viewport_rect().height()
-																		* 0.5,
-																)
-																.min_scrolled_height(
-																	ctx.viewport_rect().height()
-																		* 0.5,
-																)
-																.auto_shrink([false, true])
-																.show(ui, |ui| {
-																	let layout = &mut self.layout;
-																	let mut layouter =
-																|ui: &egui::Ui,
-																 buffer: &dyn egui::TextBuffer,
-																 width: f32| {
-																	layout.galley_games(
-																	ui,
-																	buffer.as_str(),
-																	width,
-																	&users,
-																	crate::mentions::known_roles(
-																		state, thread,
-																	),
-																	&state.channels,
-																	&state.game_mentions,
-																	mass,
-																	avatars,
-																	state.demo,
-																)
-																};
-																	// A pre-laid galley keeps a long thread name on one elided line.
-																	let hint = if self
-																		.draft
-																		.is_empty()
-																	{
-																		let mut job = egui::text::LayoutJob::simple_singleline(
-																	crate::i18n::translate_args(
-																		"thread-pane-message-hint",
-																		&[("thread", &channel.name)],
-																	),
-																	egui::TextStyle::Body.resolve(ui.style()),
-																	ui.visuals().weak_text_color(),
-																);
-																		job.wrap = egui::text::TextWrapping::truncate_at_width(
-																	ui.available_width(),
-																);
-																		egui::WidgetText::from(
-																			ui.painter()
-																				.layout_job(job),
-																		)
-																	} else {
-																		egui::WidgetText::default()
-																	};
-																	let output = egui::TextEdit::multiline(
-																&mut self.draft,
-															)
-															.id(input_id)
-															.layouter(&mut layouter)
-															.event_filter(egui::EventFilter {
-																horizontal_arrows: true,
-																vertical_arrows: true,
-																escape: false,
-																..Default::default()
-															})
-															.char_limit(limit)
-															.desired_rows(1)
-															.desired_width(f32::INFINITY)
-															.min_size(egui::vec2(
-																0.0,
-																ui.spacing().interact_size.y,
-															))
-															.align(egui::Align2::LEFT_CENTER)
-															.frame(egui::Frame::NONE)
-															.hint_text(hint)
-															.show(ui);
-																	self.layout.paint(
-																		ui, &output, avatars,
-																	);
-																	output
-																})
-																.inner
-														})
-														.inner;
-													if !ime_frame {
-														self.layout.snap_cursor(&mut output, &ctx);
-													}
-													if output.response.changed()
-														&& self.editing.is_none()
-													{
-														self.draft_edited = true;
-													}
-													// An emptied edit submits too: it asks to delete the message.
-													if send
-														&& !ime_frame && (self.editing.is_some()
-														|| !self.draft.trim().is_empty())
-													{
-														submit = Some(self.draft.trim().to_owned());
-														output.response.request_focus();
-													}
-													// An open suggestion menu consumes Escape before the input sees it.
-													if output.response.lost_focus()
-														&& ui.input(|i| {
-															i.key_pressed(egui::Key::Escape)
-														}) && !ime_frame
-													{
-														cancel = true;
-													}
-												},
-											);
-										},
-									);
-								});
-							});
-						})
-				});
-				let frame = frame.inner;
-				let cursor = egui::text_edit::TextEditState::load(&ctx, input_id)
-					.and_then(|s| s.cursor.char_range())
-					.filter(|r| r.is_empty())
-					.map(|r| r.primary.index.0)
-					.filter(|_| enabled);
-				// Refresh against this frame's typing so the popup and its picks match the draft.
-				self.mentions
-					.refresh(state, thread, &self.draft, cursor, &users);
-				if let Some(pick) = self
-					.mentions
-					.show(ui, frame.response.rect, avatars, state.demo)
-				{
-					self.accept(&ctx, input_id, pick, state.content_limit());
-				}
-				self.lookup.text = self.mentions.member_query().to_owned();
-				self.lookup.sync(&ctx, state, thread, 0, commands);
+				let result = self.composer(ui, state, commands, host, &channel, input_id, &files);
+				submit = result.0;
+				cancel = result.1;
 			});
 		let mut rendered = Vec::new();
+		let (mut restore, mut dismiss) = (None, None);
 		let last_toolbar = self.toolbar.take();
 		// An open menu keeps its row's toolbar and highlight until it closes.
 		let retained = last_toolbar
@@ -627,13 +257,20 @@ impl ThreadPaneUi {
 					for message in starter
 						.into_iter()
 						.chain(pane.messages.iter().filter(|m| m.kind != 21))
-					{
+						.chain(
+							state
+								.interactions
+								.ephemeral
+								.iter()
+								.chain(state.summary_replies())
+								.filter(|m| m.channel == thread),
+						) {
 						self.row(
 							ui,
 							state,
-							avatars,
-							profile,
-							timeline,
+							&mut host.avatars,
+							&mut host.profile,
+							&mut host.timeline,
 							message,
 							previous,
 							thread,
@@ -642,21 +279,36 @@ impl ThreadPaneUi {
 						rendered.push(message.id);
 						previous = Some(message);
 					}
-					for pending in state
+					for (index, pending) in state
 						.pending
 						.iter()
-						.filter(|p| p.channel == thread && p.delivery != model::Delivery::Confirmed)
+						.filter(|pending| {
+							pending.channel == thread
+								&& pending.delivery != model::Delivery::Confirmed
+						})
+						.enumerate()
 					{
-						ui.label(RichText::new(&pending.content).color(colors.muted));
-						if matches!(
-							pending.delivery,
-							model::Delivery::Rejected | model::Delivery::Ambiguous
-						) {
-							ui.label(
-								RichText::new(crate::i18n::translate("thread-pane-not-sent"))
-									.color(colors.danger),
+						ui.push_id(&pending.nonce, |ui| {
+							crate::pending::show(
+								ui,
+								pending,
+								(true, 8, false, u64::MAX - 64 + index as u64),
+								state,
+								(
+									&mut host.avatars,
+									&mut self.opening,
+									&mut host.profile,
+									&mut self.channel_reference,
+									&mut self.formats,
+								),
+								host.pending_upload.as_ref(),
+								(
+									&mut restore,
+									&mut dismiss,
+									&mut host.cancel_upload_requested,
+								),
 							);
-						}
+						});
 					}
 					if pane.loading {
 						ui.horizontal(|ui| {
@@ -691,8 +343,8 @@ impl ThreadPaneUi {
 					&m.attachments,
 					attachment,
 					crate::attachments::Floor::Fit,
-					avatars,
-					&mut timeline.download,
+					&mut host.avatars,
+					&mut host.timeline.download,
 					&mut self.opening,
 					state.demo,
 				)
@@ -732,17 +384,50 @@ impl ThreadPaneUi {
 					commands.push(command);
 					self.cancel_edit();
 				}
-			} else if let Some(reply) = self.reply {
+			} else {
+				let names: Vec<&str> = files.iter().map(|(name, _)| name.as_str()).collect();
 				if let Some(command) =
-					state.prepare_reply_send(reply.target(), &content, reply.mention)
+					state.prepare_thread_send(thread, &content, &names, self.reply)
 				{
+					if !files.is_empty() {
+						host.stage_pending_upload(&ctx, &command);
+					}
 					commands.push(command);
 					self.draft.clear();
 					self.reply = None;
+					place_caret(&ctx, input_id, 0);
+					if let Some(editor) = egui::TextEdit::load_state(&ctx, input_id) {
+						editor.checkpoint_undo("");
+					}
 				}
-			} else if let Some(command) = state.prepare_text_send_to(thread, &content) {
-				commands.push(command);
-				self.draft.clear();
+			}
+		}
+		if let Some(nonce) = dismiss {
+			state
+				.pending
+				.retain(|pending| pending.channel != thread || pending.nonce != nonce);
+		}
+		if let Some(nonce) = restore
+			&& let Some(index) = state.pending.iter().position(|pending| {
+				pending.channel == thread
+					&& pending.nonce == nonce
+					&& pending.delivery != model::Delivery::Sending
+			}) {
+			if self.editing.is_some()
+				|| !self.draft.is_empty()
+				|| state.pending[index].reply_conflicts(self.reply)
+			{
+				state.status =
+					"Keep or clear the existing draft and reply before restoring pending text";
+			} else {
+				let pending = state.pending.remove(index);
+				self.draft = pending.content;
+				self.reply = pending.reply;
+				self.refocus = true;
+				self.draft_edited = true;
+				if !pending.attachments.is_empty() {
+					state.status = "Text restored; reselect the attachment before sending again";
+				}
 			}
 		}
 		if retry && let Some(command) = state.open_thread_pane(thread) {
@@ -753,22 +438,594 @@ impl ThreadPaneUi {
 		}
 	}
 
-	/// Inserts a picked suggestion and moves the caret after it.
+	#[allow(clippy::too_many_arguments)]
+	fn composer(
+		&mut self,
+		ui: &mut egui::Ui,
+		state: &mut State,
+		commands: &mut Vec<Command>,
+		host: &mut crate::MessagingUi,
+		channel: &model::Channel,
+		id: egui::Id,
+		files: &[(String, u64)],
+	) -> (Option<String>, bool) {
+		let thread = channel.id;
+		let ctx = ui.ctx().clone();
+		let colors = design::palette(ui);
+		let editing = self.editing.is_some();
+		let limit = state.content_limit();
+		crate::emoji_picker::set_content_limit(limit);
+		let char_limit = limit
+			+ if editing {
+				0
+			} else {
+				model::message_options::PREFIX_ALLOWANCE
+			};
+		let remaining = client_core::MAX_DRAFT_BYTES.saturating_sub(state.draft_bytes());
+		let target = timestamp_picker::Target {
+			generation: state.generation,
+			channel: thread,
+			editing: self.editing.map(|(_, message)| message),
+		};
+		let timestamp_open = self.timestamp.is_open();
+		let timestamp_pick = self.timestamp.show(&ctx, target);
+		let interactive = state.can_compose(thread)
+			&& !timestamp_open
+			&& !host.switcher_frame
+			&& !host.switcher.is_open()
+			&& ctx.memory(|m| m.top_modal_layer().is_none());
+		if std::mem::take(&mut self.refocus) {
+			ctx.memory_mut(|m| m.request_focus(id));
+		}
+		let pointer = self.mentions.pointer_interacting(&ctx, thread)
+			|| self.slash.pointer_interacting(&ctx, thread);
+		if interactive && pointer && !self.composing {
+			ctx.memory_mut(|m| m.request_focus(id));
+		}
+		let focused = ctx.memory(|m| m.has_focus(id));
+		let mut ime = self.composing;
+		ctx.input(|i| {
+			for event in &i.events {
+				if let egui::Event::Ime(event) = event {
+					self.composing = focused
+						&& matches!(event, egui::ImeEvent::Preedit { text, .. } if !text.is_empty());
+					ime |= self.composing
+						|| focused
+							&& matches!(event, egui::ImeEvent::Commit(text) if !text.is_empty());
+				}
+			}
+		});
+		let enabled = interactive && !ime && focused;
+		if !editing && self.draft.starts_with('/') {
+			commands.extend(state.request_application_commands(thread, false));
+		}
+		self.slash.refresh(
+			state,
+			thread,
+			&self.draft,
+			interactive && !ime && !editing && (focused || self.slash.active.is_some()),
+		);
+		let slash_pick = if enabled || self.slash.form_has_focus(&ctx) {
+			self.slash.keys(&ctx)
+		} else {
+			None
+		};
+		let slash_changed = slash_pick
+			.and_then(|pick| self.slash.accept(pick, &mut self.draft, remaining))
+			.is_some_and(|cursor| {
+				place_caret(&ctx, id, cursor);
+				true
+			});
+		let application = !editing && self.slash.active.is_some();
+
+		let users = if enabled || self.draft.contains("<@") {
+			crate::mentions::known_users(state, thread)
+		} else {
+			Vec::new()
+		};
+		let caret = |editor: &egui::text_edit::TextEditState| {
+			editor
+				.cursor
+				.char_range()
+				.filter(|r| r.is_empty())
+				.map(|r| r.primary.index.0)
+		};
+		let cursor = egui::TextEdit::load_state(&ctx, id)
+			.as_ref()
+			.and_then(caret);
+		self.mentions.hide_nitro_emojis = host.hide_nitro_emojis;
+		self.mentions.editing = editing;
+		self.mentions.refresh(
+			state,
+			thread,
+			&self.draft,
+			cursor.filter(|_| enabled),
+			&users,
+		);
+		if std::mem::take(&mut self.mentions.retry_games) {
+			state.game_mentions.status = client_core::game_mentions::Status::Idle;
+		}
+		if self.mentions.needs_games() || self.draft.contains("<@$") {
+			state.game_mentions.request();
+		}
+		let picked = if enabled {
+			self.mentions.keys(&ctx)
+		} else {
+			None
+		};
+		let mut changed = timestamp_pick
+			.or(picked)
+			.is_some_and(|pick| self.accept(&ctx, id, pick, target, remaining));
+		changed |= slash_changed;
+		if enabled
+			&& let Some(applied) = formatting::shortcut(
+				&ctx,
+				id,
+				&host.keybinds,
+				&mut self.draft,
+				remaining,
+				editing,
+			) {
+			changed |= applied;
+			if !applied {
+				state.status = formatting::DID_NOT_FIT;
+			}
+		}
+		let paste_allowed =
+			interactive && !ime && !ctx.any_popup_open() && !self.timestamp.is_open();
+		host.clipboard_paste(&ctx, state, thread, id, paste_allowed);
+		let selection = crate::text_menu::selection_for_menu(&ctx, id);
+		if enabled {
+			composer_text::paste_link_on_selection(&ctx, id, &self.draft, char_limit);
+		}
+		let mut send = enabled
+			&& !self.timestamp.is_open()
+			&& ctx.input_mut(|i| {
+				host.keybinds
+					.chords(model::KeybindAction::SendMessage)
+					.any(|chord| crate::keybinds::pressed_exact(i, chord))
+			});
+		let mut cancel = false;
+		let hint =
+			crate::i18n::translate_args("thread-pane-message-hint", &[("thread", &channel.name)]);
+		let staged = !editing && host.has_staged_files(state, thread);
+		let upload_limit = state.upload_limit();
+		let oversized = files.iter().any(|(_, bytes)| *bytes > upload_limit);
+		let attachments_ready = !staged
+			|| (!host.upload_busy
+				&& state.can_attach_to(thread)
+				&& !oversized
+				&& (!state.demo || files.is_empty()));
+		let can_send = if application {
+			self.slash.can_submit(state, thread)
+		} else {
+			state.can_send_to(thread)
+				&& attachments_ready
+				&& (editing || !host.parked_attachment_channels.contains(&thread))
+				&& (editing || model::message_options::valid(&self.draft, limit, !files.is_empty()))
+		};
+		let frame = ui
+			.scope(|ui| {
+				ui.spacing_mut().item_spacing.y = 0.0;
+				let caption = if editing {
+					Some(crate::i18n::translate(
+						"lib-ime-updates-text-editing-message",
+					))
+				} else if self.reply.is_some() {
+					Some(crate::i18n::translate("lib-ime-updates-text-replying-to"))
+				} else {
+					None
+				};
+				if let Some(ref caption) = caption {
+					crate::composer_cap(ui, &colors, |ui| {
+						ui.label(RichText::new(caption).size(13.0).color(colors.muted));
+						if let Some(author) =
+							self.reply.and_then(|reply| state.message(reply.target()))
+						{
+							ui.label(
+								design::semibold(ui, state.message_author_name(author), 13.0)
+									.color(colors.text_strong),
+							);
+						}
+						ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+							cancel = icons::button(
+								ui,
+								icons::Icon::Close,
+								22.0,
+								&crate::i18n::translate(if editing {
+									"lib-ime-updates-text-cancel-edit"
+								} else {
+									"lib-ime-updates-text-cancel-reply"
+								}),
+							)
+							.clicked();
+							if let Some(reply) = self.reply.as_mut() {
+								crate::mention_switch(ui, &colors, &mut reply.mention);
+							}
+						});
+					});
+				}
+				design::glass_frame(ui, colors.raised, egui::Margin::symmetric(10, 6))
+					.corner_radius(if caption.is_some() {
+						egui::CornerRadius {
+							nw: 0,
+							ne: 0,
+							sw: 8,
+							se: 8,
+						}
+					} else {
+						egui::CornerRadius::same(8)
+					})
+					.show(ui, |ui| {
+						if staged {
+							host.attachment_tray(
+								ui,
+								state,
+								state.can_send_to(thread),
+								upload_limit,
+							);
+						}
+						ui.horizontal(|ui| {
+							ui.spacing_mut().item_spacing.x = 6.0;
+							if !editing && !self.slash.composer_badge(ui, state, &mut host.avatars)
+							{
+								let can_attach = host.can_stage_files(state, thread);
+								let can_poll = state.can_create_poll(thread);
+								let attach = ui
+									.add_enabled_ui(can_attach || can_poll, |ui| {
+										icons::button(
+											ui,
+											icons::Icon::Attach,
+											28.0,
+											&crate::i18n::translate(
+												"lib-ime-updates-text-attach-files",
+											),
+										)
+									})
+									.inner;
+								host.composer_add_menu(
+									&attach, state, thread, can_attach, can_poll,
+								);
+							}
+							ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+								ui.spacing_mut().item_spacing.x = 4.0;
+								send |= ui
+									.add_enabled_ui(can_send, |ui| {
+										icons::button(
+											ui,
+											icons::Icon::Send,
+											28.0,
+											&crate::i18n::translate(if editing {
+												"lib-ime-updates-text-save-edit"
+											} else {
+												"lib-ime-updates-text-send-message"
+											}),
+										)
+									})
+									.inner
+									.clicked();
+								let count = model::message_options::content(&self.draft)
+									.0
+									.chars()
+									.count();
+								if count + 200 >= limit {
+									ui.label(
+										RichText::new(limit.saturating_sub(count).to_string())
+											.size(11.0)
+											.color(if count >= limit {
+												colors.danger
+											} else {
+												colors.muted
+											}),
+									);
+								}
+								self.emoji.hide_nitro_emojis = host.hide_nitro_emojis;
+								let pick = ui
+									.add_enabled_ui(interactive && !ime && !application, |ui| {
+										self.emoji.show(
+											ui,
+											state,
+											thread,
+											&mut host.avatars,
+											commands,
+										)
+									})
+									.inner;
+								if pick.is_some() && !self.emoji.is_open() {
+									self.refocus = true;
+									ctx.request_repaint();
+								}
+								match pick {
+									Some(crate::emoji_picker::Pick::Insert(text)) => {
+										let range = egui::TextEdit::load_state(&ctx, id)
+											.and_then(|s| s.cursor.char_range());
+										if let Some(cursor) = crate::emoji_picker::insert(
+											&mut self.draft,
+											&text,
+											range,
+											remaining,
+											editing,
+										) {
+											changed = true;
+											place_caret(&ctx, id, cursor);
+										} else {
+											state.status = "Emoji will not fit. Shorten this message or free draft space.";
+										}
+									}
+									Some(crate::emoji_picker::Pick::Send(url))
+										if !editing && !host.upload_busy =>
+									{
+										commands.extend(state.prepare_text_send_to(thread, &url));
+									}
+									Some(crate::emoji_picker::Pick::Sticker(sticker))
+										if !editing && !host.upload_busy =>
+									{
+										commands.extend(
+											state.prepare_sticker_send_to(thread, &sticker),
+										);
+									}
+									_ => {}
+								}
+								ui.with_layout(
+									egui::Layout::left_to_right(egui::Align::Center),
+									|ui| {
+										ui.vertical(|ui| {
+											ui.set_width(ui.available_width());
+											if application {
+												let query = self.slash.composer(
+													ui,
+													state,
+													thread,
+													&host.keybinds,
+												);
+												self.slash_lookup.text = query;
+												self.slash_lookup
+													.sync(&ctx, state, thread, 0, commands);
+												return None;
+											}
+											Some(self.layout.edit(
+												ui,
+												&mut self.draft,
+												composer_text::Editor {
+													id,
+													scroll_id: id.with("scroll"),
+													hint: &hint,
+													char_limit,
+													interactive: interactive
+														&& !self.timestamp.is_open(),
+													escape: editing,
+													ime,
+												},
+												crate::mentions::MentionSource {
+													state,
+													channel: thread,
+												},
+												&users,
+												&mut host.avatars,
+												Some(&mut host.spelling),
+											))
+										})
+										.inner
+									},
+								)
+								.inner
+							})
+							.inner
+						})
+						.inner
+					})
+			})
+			.inner;
+		let mut editor = frame.inner;
+		if let Some((output, _)) = &mut editor
+			&& crate::text_menu::show(
+				&mut output.response,
+				id,
+				&mut self.draft,
+				paste_allowed,
+				selection,
+				Some(crate::text_menu::ComposerSpelling {
+					spelling: &mut host.spelling,
+					content_limit: limit,
+					allow_silent: !editing,
+				}),
+			) {
+			host.menu_paste = Some(id);
+		}
+		let focused = editor
+			.as_ref()
+			.is_some_and(|(output, _)| output.response.has_focus());
+		if host.attach_requested && host.attachment_target == Some(thread) {
+			self.refocus = true;
+		}
+		if focused && !host.attach_requested {
+			host.attachment_target = Some(thread);
+		}
+		self.mentions.refresh(
+			state,
+			thread,
+			&self.draft,
+			editor
+				.as_ref()
+				.and_then(|(output, _)| caret(&output.state))
+				.or(cursor.filter(|_| pointer && !application))
+				.filter(|_| interactive && !ime && (focused || pointer)),
+			&users,
+		);
+		if let Some(pick) =
+			self.mentions
+				.show(ui, frame.response.rect, &mut host.avatars, state.demo)
+		{
+			changed |= self.accept(&ctx, id, pick, target, remaining);
+		}
+		self.slash.refresh(
+			state,
+			thread,
+			&self.draft,
+			interactive
+				&& !ime && !editing
+				&& (focused
+					|| self.slash.active.is_some()
+					|| self.slash.pointer_interacting(&ctx, thread)),
+		);
+		if let Some(pick) =
+			self.slash
+				.show(ui, frame.response.rect, state, thread, &mut host.avatars)
+			&& let Some(cursor) = self.slash.accept(pick, &mut self.draft, remaining)
+		{
+			place_caret(&ctx, id, cursor);
+			changed = true;
+		}
+		if std::mem::take(&mut self.slash.retry) {
+			commands.extend(state.request_application_commands(thread, true));
+		}
+
+		if (self.mentions.claims_tab() || self.slash.claims_tab(&ctx)) && focused {
+			ctx.memory_mut(|m| {
+				m.set_focus_lock_filter(
+					id,
+					egui::EventFilter {
+						tab: true,
+						horizontal_arrows: true,
+						vertical_arrows: true,
+						escape: editing,
+					},
+				)
+			});
+		}
+		if interactive
+			&& let Some((output, clip)) = &mut editor
+			&& let Some(applied) = formatting::selection(
+				ui,
+				&mut self.draft,
+				remaining,
+				editing,
+				&self.layout,
+				output,
+				*clip,
+				ime || changed || self.timestamp.is_open(),
+			) {
+			changed |= applied;
+			if !applied {
+				state.status = formatting::DID_NOT_FIT;
+			}
+		}
+		if changed
+			|| editor
+				.as_ref()
+				.is_some_and(|(output, _)| output.response.changed())
+		{
+			self.draft_edited |= !editing;
+			if !ime && let Some(editor) = egui::TextEdit::load_state(&ctx, id) {
+				editor.checkpoint_undo(&self.draft);
+			}
+		}
+		self.lookup.text = self.mentions.member_query().to_owned();
+		self.lookup.sync(&ctx, state, thread, 0, commands);
+		if !editing && model::message_options::content(&self.draft).1 {
+			timestamp_picker::silent_indicator(ui);
+		}
+		if editing
+			&& !ime && (focused
+			|| editor
+				.as_ref()
+				.is_some_and(|(output, _)| output.response.lost_focus()))
+		{
+			cancel |= ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+		}
+		let slash_run = std::mem::take(&mut self.slash.run);
+		if application
+			&& (send || slash_run)
+			&& !cancel
+			&& !ime && can_send
+			&& let Some(active) = &self.slash.active
+		{
+			match state.prepare_application_command_in(
+				thread,
+				active.id,
+				&active.path,
+				&active.values,
+			) {
+				Ok(command) => {
+					commands.push(command);
+					self.slash = Default::default();
+					self.draft.clear();
+					self.refocus = true;
+				}
+				Err(error) => {
+					self.slash.error = Some(error);
+					state.status = error;
+				}
+			}
+		}
+
+		let can_submit =
+			!application && send && !cancel && !ime && can_send && !self.timestamp.is_open();
+		if can_submit && let Some((output, _)) = &editor {
+			output.response.request_focus();
+		}
+		let mut content = can_submit.then(|| self.draft.clone());
+		if !editing && let Some(draft) = &mut content {
+			content = self.builtin(draft, state, host, thread, commands);
+		}
+		(content, cancel)
+	}
+
+	fn builtin(
+		&mut self,
+		draft: &str,
+		state: &mut State,
+		host: &mut crate::MessagingUi,
+		thread: Id,
+		commands: &mut Vec<Command>,
+	) -> Option<String> {
+		use crate::slash_builtin::{self, Action};
+		let Some(invocation) = slash_builtin::parse(draft) else {
+			return Some(draft.to_owned());
+		};
+		match invocation.action() {
+			Ok(Action::Text(content)) => return Some(content),
+			Ok(Action::Gifs(query)) => self.emoji.open_gifs(query),
+			Ok(Action::Stickers(query)) => self.emoji.search_stickers(query),
+			Ok(Action::Summary { count, instruction }) => {
+				match state.request_summary(thread, count, instruction) {
+					Ok(command) => commands.push(command),
+					Err(error) => {
+						state.status = error;
+						return None;
+					}
+				}
+			}
+			Ok(Action::Message { recipient, text }) => {
+				if !host.open_slash_direct(state, thread, draft, recipient, text, true, commands) {
+					return None;
+				}
+			}
+			Err(error) => {
+				state.status = error;
+				return None;
+			}
+		}
+		self.draft.clear();
+		None
+	}
+
 	fn accept(
 		&mut self,
 		ctx: &egui::Context,
 		id: egui::Id,
 		pick: crate::mentions::Pick,
-		limit: usize,
-	) {
-		// shortcut: the peek has no timestamp picker, so `@time` does nothing here; use the full composer.
-		if pick.time_range().is_some() {
-			return;
-		}
-		let Some(cursor) = crate::mentions::insert(&mut self.draft, pick, false, limit * 4) else {
-			return;
+		target: timestamp_picker::Target,
+		remaining: usize,
+	) -> bool {
+		let Some(cursor) = self
+			.timestamp
+			.accept(&mut self.draft, pick, target, remaining)
+		else {
+			return false;
 		};
 		place_caret(ctx, id, cursor);
+		true
 	}
 
 	/// One row: avatar and header unless grouped with the previous author's row, plus the
