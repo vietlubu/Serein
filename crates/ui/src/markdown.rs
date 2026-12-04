@@ -1681,6 +1681,9 @@ impl Formatted {
 	pub fn jumbo(&self) -> bool {
 		self.jumbo
 	}
+	pub(crate) fn has_spoiler_text(&self) -> bool {
+		self.spans.iter().any(|(_, style)| style.spoiler.is_some())
+	}
 	#[cfg(test)]
 	pub fn show(&self, ui: &mut egui::Ui, opening: &mut Option<String>) {
 		let mut profile = crate::profiles::ProfileSession::default();

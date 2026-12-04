@@ -102,10 +102,16 @@ pub fn execute(
 				}
 			}
 			Action::Delete => Outcome::Deleted,
-			Action::CreateThread { name, private, .. } => {
-				*next_id += 1;
+			Action::CreateThread {
+				name,
+				message,
+				private,
+			} => {
 				let mut thread = source.clone();
-				thread.id = Id(*next_id);
+				thread.id = message.unwrap_or_else(|| {
+					*next_id += 1;
+					Id(*next_id)
+				});
 				thread.kind = if private { 12 } else { 11 };
 				thread.parent_id = Some(source.id);
 				thread.name = name;
@@ -337,7 +343,7 @@ mod tests {
 			generation: state.generation,
 			event,
 		});
-		let thread = Id(next_id);
+		let thread = starter;
 		let created = state.channel(thread).expect("the thread joined navigation");
 		assert_eq!(created.parent_id, Some(parent));
 		assert_eq!(created.kind, 11);
