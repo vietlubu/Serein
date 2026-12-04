@@ -5571,16 +5571,20 @@ impl TimelineView {
 								.filter(|a| a.slot == Some(extensions::Placement::Toolbar))
 								.count();
 							let translate = translatable(message);
-							let buttons =
-								if shift {
-									4 + usize::from(link.is_some())
-										+ usize::from(can_mark_unread) + usize::from(can_pin)
-										+ usize::from(can_thread) + usize::from(translate)
-										+ usize::from(own) + usize::from(can_delete)
-								} else {
-									(if react { 4 } else { 1 })
-										+ 2 + usize::from(translate) + usize::from(own)
-								} + plugin_buttons;
+							let buttons = if shift {
+								4 + usize::from(link.is_some())
+									+ usize::from(can_mark_unread)
+									+ usize::from(can_pin)
+									+ usize::from(can_thread)
+									+ usize::from(translate)
+									+ usize::from(own)
+									+ usize::from(can_delete)
+							} else {
+								(if react { 4 } else { 1 })
+									+ 2
+									+ usize::from(translate)
+									+ usize::from(own)
+							} + plugin_buttons;
 							let width = buttons as f32 * 30.0;
 							let toolbar_rect = egui::Rect::from_min_size(
 								egui::pos2(
@@ -5712,11 +5716,13 @@ impl TimelineView {
 								);
 							}
 							if !shift
-								&& translate && globe_button(
-								&mut toolbar,
-								crate::translation::shown(&self.translations, message).is_some(),
-								self.translating.is_none(),
-							) {
+								&& translate
+								&& globe_button(
+									&mut toolbar,
+									crate::translation::shown(&self.translations, message)
+										.is_some(),
+									self.translating.is_none(),
+								) {
 								self.toggle_translation(message);
 							}
 							if let Some((anchor, trigger)) = crate::reactions::add_button(

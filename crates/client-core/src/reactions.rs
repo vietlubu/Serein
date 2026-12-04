@@ -573,7 +573,7 @@ impl State {
 				}
 			}
 			Event::Written {
-				channel: _,
+				channel,
 				message,
 				request,
 				result,

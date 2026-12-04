@@ -265,7 +265,7 @@ archives-active-threads = TÓPICOS ATIVOS
 # Context: show
 archives-show-active-threads-come-from-the-session-older-threads-load-25 = Threads ativos vêm da sessão; threads mais antigos carregam 25 por vez. A abertura carrega mensagens sem ingressar.
 # Context: show
-archives-show-archives-active-threads = arquiva tópicos ativos
+archives-show-archives-active-threads = tópicos ativos
 # Context: show
 archives-show-archives-are-unavailable-while-disconnected-or-without-channel-access = Os arquivos ficam indisponíveis enquanto estiver desconectado ou sem acesso ao canal.
 # Context: show
@@ -2024,7 +2024,7 @@ post-menu-context-follow-this-post-to-change-its-notifications = Siga esta posta
 # Context: context
 post-menu-context-follow-this-thread-to-change-its-notifications = Siga este tópico para alterar suas notificações.
 # Context: context
-post-menu-context-follow-thread = Seguir tópico
+post-menu-context-follow-thread = Entrar no tópico
 # Context: context
 post-menu-context-loading = Carregando
 # Context: context
@@ -2056,7 +2056,7 @@ post-menu-context-settings = configurações
 # Context: context
 post-menu-context-unfollow-post = Deixar de seguir postagem
 # Context: context
-post-menu-context-unfollow-thread = Deixar de seguir o tópico
+post-menu-context-unfollow-thread = Sair do tópico
 # Context: context
 post-menu-context-unlock-post = Desbloquear postagem
 # Context: context
@@ -4035,7 +4035,7 @@ timeline-message-actions-mark-unread = Marcar como não lido
 timeline-message-actions-pin-message = Fixar mensagem
 # Context: message_actions
 timeline-message-actions-reply = Responder
-timeline-message-actions-translate = Traduzir (abre o navegador)
+timeline-message-actions-translate = Traduzir
 # Context: message_actions
 timeline-message-actions-unpin-message = Liberar mensagem
 # Context: message_actions
@@ -5482,3 +5482,116 @@ guild-tag-error-capacity = A solicitação ou resposta de informações do servi
 guild-tag-error-forbidden = Permissão negada.
 guild-tag-error-rate-limited = Limite de solicitações atingido. Aguarde um momento e tente novamente.
 guild-tag-error-network = Falha na conexão.
+
+attachments-preview-button-hover = Exibe aqui o texto do arquivo sem salvá-lo
+attachments-preview-button-preview = Prévia
+composer-format-bold = Negrito
+composer-format-code = Código
+composer-format-code-block = Bloco de código
+composer-format-italic = Itálico
+composer-format-quote = Citação
+composer-format-spoiler = Spoiler
+composer-format-strike = Tachado
+composer-format-underline = Sublinhado
+embeds-remove-cancel = Cancelar
+embeds-remove-confirm = Remover todas as prévias
+embeds-remove-confirm-body = Isso remove as prévias de links desta mensagem para todos. Segure Shift ao clicar em ✕ para pular a confirmação.
+embeds-remove-confirm-title = Remover todas as prévias?
+embeds-remove-embeds = Remover todas as prévias
+embeds-remove-unavailable = Não é possível remover as prévias desta mensagem.
+inbox = Caixa de entrada
+inbox-close = Fechar caixa de entrada
+inbox-complete-reminder = Marcar como concluído
+inbox-edit-reminder = Editar lembrete
+inbox-empty-bookmarks-detail = Clique com o botão direito em uma mensagem e escolha Adicionar aos favoritos.
+inbox-empty-bookmarks-title = Nenhum favorito
+inbox-empty-mentions-detail = As menções dos últimos 7 dias aparecem aqui.
+inbox-empty-mentions-title = Nenhuma menção recente
+inbox-empty-reminders-detail = Clique com o botão direito em uma mensagem e escolha Criar lembrete.
+inbox-empty-reminders-title = Nenhum lembrete
+inbox-empty-unread-detail = As conversas não lidas aparecem aqui.
+inbox-empty-unread-title = Tudo em dia
+inbox-loading = Carregando a caixa de entrada
+inbox-mark-read = Marcar como lido
+inbox-older-bookmarks = Favoritos mais antigos
+inbox-older-mentions = Menções mais antigas
+inbox-reload = Recarregar caixa de entrada
+inbox-remind-1-hour = Em 1 hora
+inbox-remind-20-minutes = Em 20 minutos
+inbox-remind-3-hours = Em 3 horas
+inbox-remind-custom = Personalizado…
+inbox-remind-next-week = Na próxima semana às 9:00
+inbox-remind-tomorrow = Amanhã às 9:00
+inbox-reminder-due = Programado para { $time }
+inbox-reminder-invalid = Use o formato YYYY-MM-DD HH:MM.
+inbox-reminder-overdue = Atrasado · { $time }
+inbox-reminder-past = Escolha uma data e hora futuras.
+inbox-reminder-save = Salvar lembrete
+inbox-reminder-time = Data e hora (YYYY-MM-DD HH:MM)
+inbox-reminder-title = Lembre-me
+inbox-remove-bookmark = Remover dos favoritos
+inbox-retry = Tentar novamente
+inbox-tab-bookmarks = Favoritos
+inbox-tab-mentions = Menções
+inbox-tab-reminders = Lembretes
+inbox-tab-unread = Não lidos
+inbox-unavailable = A caixa de entrada está indisponível sem conexão.
+inbox-unknown-conversation = Conversa desconhecida
+inbox-unread-loading = Carregando mensagens não lidas
+inbox-unread-none-loaded = Não há mensagens não lidas para pré-visualizar.
+notification-settings-unsent-draft-reminder = Lembrar de mensagens não enviadas
+notification-settings-unsent-draft-reminder-description = Mostra uma notificação na área de trabalho quando uma mensagem continua sem ser enviada por esse tempo após você sair da conversa. Clique nela para voltar à conversa.
+notification-settings-unsent-draft-reminder-off = Desativado
+post-menu-context-open-in-full-view = Abrir na visualização completa
+post-menu-context-pins = Mensagens fixadas
+post-menu-context-search = Pesquisar
+post-menu-settings-hide-after-hint = Os tópicos saem da lista de canais após o período de inatividade indicado.
+post-menu-settings-post-name = Nome da publicação
+post-menu-settings-slowmode-hint = Membros podem enviar uma mensagem por intervalo, a menos que tenham permissão para ignorar o modo lento.
+post-menu-settings-spoiler-channel = Canal com spoilers
+post-menu-settings-spoiler-channel-detail = Marca este canal como contendo spoilers. Reviravoltas, assuntos delicados e outras discussões sensíveis ficam ocultos até que as pessoas optem por vê-los.
+post-menu-settings-thread-name = Nome do tópico
+settings-instant-mobile-push = Notificações móveis instantâneas
+settings-instant-mobile-push-description = O Discord adia as notificações no celular enquanto este computador parece ativo. Indica que esta sessão está sempre ausente, inclusive em chamadas de voz, para que o celular seja avisado na hora. Você aparece como ausente para outras pessoas.
+slowmode-immune = Isento do modo lento
+text-preview-viewer-diagram-failed = Não foi possível exibir o diagrama
+text-preview-viewer-image = imagem
+text-preview-viewer-loading = Carregando prévia…
+text-preview-viewer-rendered = Formatado
+text-preview-viewer-source = Código-fonte
+text-preview-viewer-truncated = Apenas o início do documento está formatado. Alterne para Código-fonte para ler tudo.
+thread-pane-close = Fechar
+thread-pane-empty = Este tópico ainda não tem mensagens.
+thread-pane-failed = Não foi possível carregar este tópico.
+thread-pane-loading = Carregando tópico…
+thread-pane-message-hint = Mensagem em “{ $thread }”
+thread-pane-not-sent = Não enviado. Abra o tópico para tentar novamente.
+thread-pane-started-by = Iniciado por { $name }
+timeline-message-actions-bookmark-message = Adicionar aos favoritos
+timeline-message-actions-create-reminder = Criar lembrete
+timeline-message-actions-show-original = Mostrar original
+timeline-message-translated = (traduzido)
+timeline-message-translating = Traduzindo…
+translation-endpoint-label = Endpoint
+translation-engine-google = Google Tradutor
+translation-engine-google-description = Endpoint gratuito e não oficial. Não exige chave e pode limitar as solicitações.
+translation-engine-openai = API compatível com OpenAI
+translation-error-endpoint = A tradução falhou. O endpoint deve usar HTTPS ou HTTP em localhost.
+translation-error-missing-key = A tradução falhou. Salve uma chave de API nas configurações primeiro.
+translation-error-network = A tradução falhou. Não foi possível acessar o serviço.
+translation-error-rate-limited = A tradução falhou. O serviço está limitando as solicitações. Tente novamente mais tarde.
+translation-error-response = A tradução falhou. O serviço retornou uma resposta inesperada.
+translation-error-too-long = A tradução falhou. A mensagem é longa demais.
+translation-error-unauthorized = A tradução falhou. A chave de API foi rejeitada.
+translation-group = Tradução de mensagens
+translation-key-description = Armazenada apenas no gerenciador de credenciais do sistema.
+translation-key-failed = O gerenciador de credenciais do sistema está indisponível.
+translation-key-label = Chave de API
+translation-key-remove = Remover chave
+translation-key-removed = Chave de API removida.
+translation-key-save = Salvar chave
+translation-key-saved = Chave de API salva.
+translation-language-description = O ícone de globo de uma mensagem envia apenas o texto dela ao serviço selecionado.
+translation-language-follow = Mesmo idioma do Serein
+translation-language-label = Traduzir para
+translation-model-label = Modelo

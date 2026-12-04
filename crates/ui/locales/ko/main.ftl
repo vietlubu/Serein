@@ -265,7 +265,7 @@ archives-active-threads = 활성 스레드
 # Context: show
 archives-show-active-threads-come-from-the-session-older-threads-load-25 = 활성 스레드는 현재 세션에서 가져오며, 이전 스레드는 25개씩 불러옵니다. 스레드를 열면 참여하지 않고 메시지만 불러옵니다.
 # Context: show
-archives-show-archives-active-threads = 활성 스레드 보관함
+archives-show-archives-active-threads = 개의 활성 스레드
 # Context: show
 archives-show-archives-are-unavailable-while-disconnected-or-without-channel-access = 연결이 끊어졌거나 채널 접근 권한이 없으면 보관함을 사용할 수 없습니다.
 # Context: show
@@ -2019,7 +2019,7 @@ post-menu-context-follow-this-post-to-change-its-notifications = 알림을 변�
 # Context: context
 post-menu-context-follow-this-thread-to-change-its-notifications = 알림을 변경하려면 이 스레드를 팔로우하세요.
 # Context: context
-post-menu-context-follow-thread = 스레드 팔로우
+post-menu-context-follow-thread = 스레드 참가
 # Context: context
 post-menu-context-loading = 불러오는 중
 # Context: context
@@ -2057,7 +2057,7 @@ post-menu-context-settings = 설정
 # Context: context
 post-menu-context-unfollow-post = 게시물 팔로우 취소
 # Context: context
-post-menu-context-unfollow-thread = 스레드 팔로우 취소
+post-menu-context-unfollow-thread = 스레드 나가기
 # Context: context
 post-menu-context-unlock-post = 게시물 잠금 해제
 # Context: context
@@ -5620,3 +5620,13 @@ guild-tag-error-capacity = 서버 정보 요청 또는 응답이 안전 용량�
 guild-tag-error-forbidden = 권한이 거부되었습니다.
 guild-tag-error-rate-limited = 요청 제한에 도달했습니다. 잠시 후 다시 시도해 주세요.
 guild-tag-error-network = 연결에 실패했습니다.
+
+composer-format-bold = 굵게
+composer-format-code = 코드
+composer-format-code-block = 코드 블록
+composer-format-italic = 기울임꼴
+composer-format-quote = 인용
+composer-format-spoiler = 스포일러
+composer-format-strike = 취소선
+composer-format-underline = 밑줄
+slowmode-immune = 슬로우 모드 제한 없음
