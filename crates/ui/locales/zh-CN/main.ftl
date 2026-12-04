@@ -265,7 +265,7 @@ archives-active-threads = 活跃帖子
 # Context: show
 archives-show-active-threads-come-from-the-session-older-threads-load-25 = 活跃帖子来自本次会话；较旧的帖子每次加载 25 个。开启只会加载消息，不会加入。
 # Context: show
-archives-show-archives-active-threads = 归档中的活跃帖子
+archives-show-archives-active-threads = 个活跃帖子
 # Context: show
 archives-show-archives-are-unavailable-while-disconnected-or-without-channel-access = 断线或无频道权限时无法使用归档。
 # Context: show
@@ -2029,7 +2029,7 @@ post-menu-context-follow-this-post-to-change-its-notifications = 追踪这个贴
 # Context: context
 post-menu-context-follow-this-thread-to-change-its-notifications = 追踪这个帖子，即可变更它的通知。
 # Context: context
-post-menu-context-follow-thread = 追踪帖子
+post-menu-context-follow-thread = 加入帖子
 # Context: context
 post-menu-context-loading = 加载中
 # Context: context
@@ -2061,7 +2061,7 @@ post-menu-context-settings = 设置
 # Context: context
 post-menu-context-unfollow-post = 取消追踪贴文
 # Context: context
-post-menu-context-unfollow-thread = 取消追踪帖子
+post-menu-context-unfollow-thread = 退出帖子
 # Context: context
 post-menu-context-unlock-post = 解除贴文锁定
 # Context: context
@@ -4053,7 +4053,7 @@ timeline-message-actions-mark-unread = 标为未读
 timeline-message-actions-pin-message = 置顶消息
 # Context: message_actions
 timeline-message-actions-reply = 回复
-timeline-message-actions-translate = 翻译（在浏览器中打开）
+timeline-message-actions-translate = 翻译
 # Context: message_actions
 timeline-message-actions-unpin-message = 取消置顶消息
 # Context: message_actions
@@ -5470,3 +5470,116 @@ stage-accept-invite = 接受并发言
 stage-decline-invite = 拒绝
 # Context: stage
 stage-audience-more = 还有 { $count } 人
+
+attachments-preview-button-hover = 无需保存文件，直接在此查看文本
+attachments-preview-button-preview = 预览
+composer-format-bold = 粗体
+composer-format-code = 代码
+composer-format-code-block = 代码块
+composer-format-italic = 斜体
+composer-format-quote = 引用
+composer-format-spoiler = 剧透
+composer-format-strike = 删除线
+composer-format-underline = 下划线
+embeds-remove-cancel = 取消
+embeds-remove-confirm = 移除所有链接预览
+embeds-remove-confirm-body = 这会为所有人移除此消息的链接预览。按住 Shift 再点击 ✕ 即可跳过确认。
+embeds-remove-confirm-title = 移除所有链接预览？
+embeds-remove-embeds = 移除所有链接预览
+embeds-remove-unavailable = 无法移除此消息的链接预览。
+inbox = 收件箱
+inbox-close = 关闭收件箱
+inbox-complete-reminder = 标记为已完成
+inbox-edit-reminder = 编辑提醒
+inbox-empty-bookmarks-detail = 右键点击消息，然后选择「添加书签」。
+inbox-empty-bookmarks-title = 没有书签
+inbox-empty-mentions-detail = 最近 7 天的提及会显示在这里。
+inbox-empty-mentions-title = 近期没有提及
+inbox-empty-reminders-detail = 右键点击消息，然后选择「创建提醒」。
+inbox-empty-reminders-title = 没有提醒
+inbox-empty-unread-detail = 未读会话会显示在这里。
+inbox-empty-unread-title = 已全部读完
+inbox-loading = 正在加载收件箱
+inbox-mark-read = 标记为已读
+inbox-older-bookmarks = 更早的书签
+inbox-older-mentions = 更早的提及
+inbox-reload = 重新加载收件箱
+inbox-remind-1-hour = 1 小时后
+inbox-remind-20-minutes = 20 分钟后
+inbox-remind-3-hours = 3 小时后
+inbox-remind-custom = 自定义…
+inbox-remind-next-week = 下周上午 9:00
+inbox-remind-tomorrow = 明天上午 9:00
+inbox-reminder-due = 到期时间 · { $time }
+inbox-reminder-invalid = 请使用 YYYY-MM-DD HH:MM 格式。
+inbox-reminder-overdue = 已过期 · { $time }
+inbox-reminder-past = 请选择将来的时间。
+inbox-reminder-save = 保存提醒
+inbox-reminder-time = 日期和时间（YYYY-MM-DD HH:MM）
+inbox-reminder-title = 提醒我
+inbox-remove-bookmark = 移除书签
+inbox-retry = 重试
+inbox-tab-bookmarks = 书签
+inbox-tab-mentions = 提及
+inbox-tab-reminders = 提醒
+inbox-tab-unread = 未读
+inbox-unavailable = 断开连接时无法使用收件箱。
+inbox-unknown-conversation = 未知会话
+inbox-unread-loading = 正在加载未读消息
+inbox-unread-none-loaded = 没有可预览的未读消息。
+notification-settings-unsent-draft-reminder = 提醒我有未发送的消息
+notification-settings-unsent-draft-reminder-description = 离开会话后，如果消息在指定时间内仍未发送，就会显示桌面通知。点击通知可返回会话。
+notification-settings-unsent-draft-reminder-off = 关闭
+post-menu-context-open-in-full-view = 在完整视图中打开
+post-menu-context-pins = 置顶消息
+post-menu-context-search = 搜索
+post-menu-settings-hide-after-hint = 在指定时间内不活跃的帖子将从频道列表中隐藏。
+post-menu-settings-post-name = 帖子名称
+post-menu-settings-slowmode-hint = 没有「绕过慢速模式」权限的成员，每个间隔只能发送一条消息。
+post-menu-settings-spoiler-channel = 剧透频道
+post-menu-settings-spoiler-channel-detail = 将此频道标记为包含剧透。剧情反转、沉重话题或其他敏感讨论会在用户选择查看前保持隐藏。
+post-menu-settings-thread-name = 帖子名称
+settings-instant-mobile-push = 即时移动推送
+settings-instant-mobile-push-description = 本电脑处于活跃状态时，Discord 会延迟手机通知。启用后，此会话始终报告为空闲，即使在语音通话中也会立即向手机推送通知。其他人会看到你处于空闲状态。
+slowmode-immune = 不受慢速模式限制
+text-preview-viewer-diagram-failed = 无法渲染图表
+text-preview-viewer-image = 图片
+text-preview-viewer-loading = 正在加载预览…
+text-preview-viewer-rendered = 渲染视图
+text-preview-viewer-source = 源文本
+text-preview-viewer-truncated = 仅文档开头显示格式。切换到「源文本」可阅读全文。
+thread-pane-close = 关闭
+thread-pane-empty = 此帖子暂无消息。
+thread-pane-failed = 无法加载此帖子。
+thread-pane-loading = 正在加载帖子…
+thread-pane-message-hint = 在「{ $thread }」中发送消息
+thread-pane-not-sent = 未发送。请打开帖子后重试。
+thread-pane-started-by = 由 { $name } 发起
+timeline-message-actions-bookmark-message = 添加书签
+timeline-message-actions-create-reminder = 创建提醒
+timeline-message-actions-show-original = 显示原文
+timeline-message-translated = （已翻译）
+timeline-message-translating = 正在翻译…
+translation-endpoint-label = 端点
+translation-engine-google = Google 翻译
+translation-engine-google-description = 免费非官方端点。无需密钥，可能限制请求频率。
+translation-engine-openai = 兼容 OpenAI 的 API
+translation-error-endpoint = 翻译失败。端点必须使用 HTTPS，只有 localhost 允许使用 HTTP。
+translation-error-missing-key = 翻译失败。请先在设置中保存 API 密钥。
+translation-error-network = 翻译失败。无法连接到服务。
+translation-error-rate-limited = 翻译失败。服务限制了请求频率，请稍后重试。
+translation-error-response = 翻译失败。服务返回了意外的响应。
+translation-error-too-long = 翻译失败。消息过长。
+translation-error-unauthorized = 翻译失败。API 密钥被拒绝。
+translation-group = 消息翻译
+translation-key-description = 只存储在操作系统的凭据库中。
+translation-key-failed = 操作系统的凭据库不可用。
+translation-key-label = API 密钥
+translation-key-remove = 移除密钥
+translation-key-removed = 已移除 API 密钥。
+translation-key-save = 保存密钥
+translation-key-saved = 已保存 API 密钥。
+translation-language-description = 点击消息上的地球图标，只会将该消息的文本发送至所选服务。
+translation-language-follow = 与 Serein 的语言相同
+translation-language-label = 目标语言
+translation-model-label = 模型

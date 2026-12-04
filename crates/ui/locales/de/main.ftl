@@ -265,7 +265,7 @@ archives-active-threads = AKTIVE Threads
 # Context: show
 archives-show-active-threads-come-from-the-session-older-threads-load-25 = Aktive Threads stammen aus der Sitzung. Ältere Threads laden jeweils 25. Beim Öffnen werden Nachrichten geladen, ohne beizutreten.
 # Context: show
-archives-show-archives-active-threads = Archiviert aktive Threads
+archives-show-archives-active-threads = aktive Threads
 # Context: show
 archives-show-archives-are-unavailable-while-disconnected-or-without-channel-access = Bei getrennter Verbindung oder ohne Kanalzugriff sind Archive nicht verfügbar.
 # Context: show
@@ -2022,7 +2022,7 @@ post-menu-context-follow-this-post-to-change-its-notifications = Folgen Sie dies
 # Context: context
 post-menu-context-follow-this-thread-to-change-its-notifications = Folgen Sie diesem Thread, um seine Benachrichtigungen zu ändern.
 # Context: context
-post-menu-context-follow-thread = Folgen Sie dem Thread
+post-menu-context-follow-thread = Thread beitreten
 # Context: context
 post-menu-context-loading = Laden
 # Context: context
@@ -2054,7 +2054,7 @@ post-menu-context-settings = Einstellungen
 # Context: context
 post-menu-context-unfollow-post = Beitrag nicht mehr folgen
 # Context: context
-post-menu-context-unfollow-thread = Dem Thread nicht mehr folgen
+post-menu-context-unfollow-thread = Thread verlassen
 # Context: context
 post-menu-context-unlock-post = Beitrag entsperren
 # Context: context
@@ -4029,7 +4029,7 @@ timeline-message-actions-mark-unread = Als ungelesen markieren
 timeline-message-actions-pin-message = Nachricht anpinnen
 # Context: message_actions
 timeline-message-actions-reply = Antworten
-timeline-message-actions-translate = Übersetzen (öffnet Browser)
+timeline-message-actions-translate = Übersetzen
 # Context: message_actions
 timeline-message-actions-unpin-message = Nachricht lösen
 # Context: message_actions
@@ -5461,3 +5461,116 @@ stage-accept-invite = Annehmen und sprechen
 stage-decline-invite = Ablehnen
 # Context: stage
 stage-audience-more = +{ $count } weitere
+
+attachments-preview-button-hover = Dateitext hier anzeigen, ohne die Datei zu speichern
+attachments-preview-button-preview = Vorschau
+composer-format-bold = Fett
+composer-format-code = Code
+composer-format-code-block = Codeblock
+composer-format-italic = Kursiv
+composer-format-quote = Zitat
+composer-format-spoiler = Spoiler
+composer-format-strike = Durchgestrichen
+composer-format-underline = Unterstrichen
+embeds-remove-cancel = Abbrechen
+embeds-remove-confirm = Alle Vorschauen entfernen
+embeds-remove-confirm-body = Damit entfernst du die Linkvorschauen dieser Nachricht für alle. Halte beim Klick auf ✕ die Umschalttaste gedrückt, um diese Bestätigung zu überspringen.
+embeds-remove-confirm-title = Alle Vorschauen entfernen?
+embeds-remove-embeds = Alle Vorschauen entfernen
+embeds-remove-unavailable = Die Vorschauen dieser Nachricht lassen sich nicht entfernen.
+inbox = Posteingang
+inbox-close = Posteingang schließen
+inbox-complete-reminder = Als erledigt markieren
+inbox-edit-reminder = Erinnerung bearbeiten
+inbox-empty-bookmarks-detail = Klicke mit der rechten Maustaste auf eine Nachricht und wähle Nachricht speichern.
+inbox-empty-bookmarks-title = Keine gespeicherten Nachrichten
+inbox-empty-mentions-detail = Hier findest du Erwähnungen der letzten 7 Tage.
+inbox-empty-mentions-title = Keine aktuellen Erwähnungen
+inbox-empty-reminders-detail = Klicke mit der rechten Maustaste auf eine Nachricht und wähle Erinnerung erstellen.
+inbox-empty-reminders-title = Keine Erinnerungen
+inbox-empty-unread-detail = Hier findest du ungelesene Unterhaltungen.
+inbox-empty-unread-title = Du bist auf dem Laufenden
+inbox-loading = Posteingang wird geladen
+inbox-mark-read = Als gelesen markieren
+inbox-older-bookmarks = Ältere gespeicherte Nachrichten
+inbox-older-mentions = Ältere Erwähnungen
+inbox-reload = Posteingang neu laden
+inbox-remind-1-hour = In 1 Stunde
+inbox-remind-20-minutes = In 20 Minuten
+inbox-remind-3-hours = In 3 Stunden
+inbox-remind-custom = Benutzerdefiniert…
+inbox-remind-next-week = Nächste Woche um 9:00 Uhr
+inbox-remind-tomorrow = Morgen um 9:00 Uhr
+inbox-reminder-due = Fällig um { $time }
+inbox-reminder-invalid = Verwende das Format YYYY-MM-DD HH:MM.
+inbox-reminder-overdue = Überfällig · { $time }
+inbox-reminder-past = Wähle einen Zeitpunkt in der Zukunft.
+inbox-reminder-save = Erinnerung speichern
+inbox-reminder-time = Datum und Uhrzeit (YYYY-MM-DD HH:MM)
+inbox-reminder-title = Erinnere mich
+inbox-remove-bookmark = Aus gespeicherten Nachrichten entfernen
+inbox-retry = Erneut versuchen
+inbox-tab-bookmarks = Gespeicherte Nachrichten
+inbox-tab-mentions = Erwähnungen
+inbox-tab-reminders = Erinnerungen
+inbox-tab-unread = Ungelesen
+inbox-unavailable = Der Posteingang ist offline nicht verfügbar.
+inbox-unknown-conversation = Unbekannte Unterhaltung
+inbox-unread-loading = Ungelesene Nachrichten werden geladen
+inbox-unread-none-loaded = Keine ungelesenen Nachrichten für die Vorschau.
+notification-settings-unsent-draft-reminder = An nicht gesendete Nachrichten erinnern
+notification-settings-unsent-draft-reminder-description = Zeigt eine Desktop-Benachrichtigung, wenn eine Nachricht nach dem Verlassen der Unterhaltung so lange ungesendet bleibt. Klicke darauf, um zur Unterhaltung zurückzukehren.
+notification-settings-unsent-draft-reminder-off = Aus
+post-menu-context-open-in-full-view = In Vollansicht öffnen
+post-menu-context-pins = Angeheftete Nachrichten
+post-menu-context-search = Suchen
+post-menu-settings-hide-after-hint = Threads verschwinden nach der angegebenen Inaktivitätsdauer aus der Kanalliste.
+post-menu-settings-post-name = Beitragsname
+post-menu-settings-slowmode-hint = Mitglieder können pro Intervall nur eine Nachricht senden, es sei denn, sie dürfen den Slowmode umgehen.
+post-menu-settings-spoiler-channel = Spoiler-Kanal
+post-menu-settings-spoiler-channel-detail = Kennzeichne diesen Kanal als Spoiler-Kanal. Wendungen der Handlung und andere sensible Themen bleiben verborgen, bis Nutzer sie anzeigen möchten.
+post-menu-settings-thread-name = Threadname
+settings-instant-mobile-push = Sofortige Push-Mitteilungen aufs Handy
+settings-instant-mobile-push-description = Discord verzögert Mitteilungen aufs Handy, solange dieser Computer aktiv erscheint. Setzt diese Sitzung auch in Sprachanrufen immer auf Abwesend, damit Mitteilungen sofort auf deinem Handy ankommen. Andere sehen dich als abwesend.
+slowmode-immune = Vom Slowmode ausgenommen
+text-preview-viewer-diagram-failed = Diagramm konnte nicht angezeigt werden
+text-preview-viewer-image = Bild
+text-preview-viewer-loading = Vorschau wird geladen…
+text-preview-viewer-rendered = Formatiert
+text-preview-viewer-source = Quelltext
+text-preview-viewer-truncated = Nur der Anfang des Dokuments wird formatiert angezeigt. Wechsle zum Quelltext, um alles zu lesen.
+thread-pane-close = Schließen
+thread-pane-empty = Dieser Thread enthält noch keine Nachrichten.
+thread-pane-failed = Dieser Thread konnte nicht geladen werden.
+thread-pane-loading = Thread wird geladen…
+thread-pane-message-hint = Nachricht in „{ $thread }“
+thread-pane-not-sent = Nicht gesendet. Öffne den Thread und versuche es erneut.
+thread-pane-started-by = Gestartet von { $name }
+timeline-message-actions-bookmark-message = Nachricht speichern
+timeline-message-actions-create-reminder = Erinnerung erstellen
+timeline-message-actions-show-original = Original anzeigen
+timeline-message-translated = (übersetzt)
+timeline-message-translating = Wird übersetzt…
+translation-endpoint-label = Endpunkt
+translation-engine-google = Google Übersetzer
+translation-engine-google-description = Kostenloser, inoffizieller Endpunkt ohne Schlüssel. Die Zahl der Anfragen kann begrenzt sein.
+translation-engine-openai = OpenAI-kompatible API
+translation-error-endpoint = Übersetzung fehlgeschlagen. Der Endpunkt muss HTTPS verwenden. Für localhost ist HTTP erlaubt.
+translation-error-missing-key = Übersetzung fehlgeschlagen. Speichere zuerst einen API-Schlüssel in den Einstellungen.
+translation-error-network = Übersetzung fehlgeschlagen. Der Dienst ist nicht erreichbar.
+translation-error-rate-limited = Übersetzung fehlgeschlagen. Der Dienst begrenzt die Anfragen. Versuche es später erneut.
+translation-error-response = Übersetzung fehlgeschlagen. Der Dienst hat unerwartet geantwortet.
+translation-error-too-long = Übersetzung fehlgeschlagen. Die Nachricht ist zu lang.
+translation-error-unauthorized = Übersetzung fehlgeschlagen. Der API-Schlüssel wurde abgelehnt.
+translation-group = Nachrichtenübersetzung
+translation-key-description = Wird nur im Anmeldedatenspeicher des Betriebssystems gespeichert.
+translation-key-failed = Der Anmeldedatenspeicher des Betriebssystems ist nicht verfügbar.
+translation-key-label = API-Schlüssel
+translation-key-remove = Schlüssel entfernen
+translation-key-removed = API-Schlüssel entfernt.
+translation-key-save = Schlüssel speichern
+translation-key-saved = API-Schlüssel gespeichert.
+translation-language-description = Die Weltkugel an einer Nachricht sendet nur den Text dieser Nachricht an den ausgewählten Dienst.
+translation-language-follow = Gleiche Sprache wie Serein
+translation-language-label = Übersetzen in
+translation-model-label = Modell

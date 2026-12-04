@@ -649,7 +649,9 @@ impl PostMenu {
 				dialog::ShellRegion::SaveBar => {
 					dialog::save_bar_frame(ctx).show(ui, |ui| {
 						let can_save = allowed
-							&& online && !pending && editor.draft != editor.before
+							&& online
+							&& !pending
+							&& editor.draft != editor.before
 							&& editor.draft.valid();
 						let (save, reset) = design::save_bar(
 							ui,

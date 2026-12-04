@@ -262,7 +262,7 @@ archives-active-threads = アクティブなスレッド
 # Context: show
 archives-show-active-threads-come-from-the-session-older-threads-load-25 = アクティブなスレッドはセッションから取得されます。古いスレッドは一度に 25 個ロードされます。開くと、参加せずにメッセージが読み込まれます。
 # Context: show
-archives-show-archives-active-threads = アクティブなスレッドをアーカイブする
+archives-show-archives-active-threads = 件のアクティブなスレッド
 # Context: show
 archives-show-archives-are-unavailable-while-disconnected-or-without-channel-access = 接続されていないとき、またはチャンネルにアクセスできないときは、アーカイブは利用できません。
 # Context: show
@@ -1956,7 +1956,7 @@ post-menu-context-follow-this-post-to-change-its-notifications = 通知を変更
 # Context: context
 post-menu-context-follow-this-thread-to-change-its-notifications = 通知を変更するには、このスレッドに従ってください。
 # Context: context
-post-menu-context-follow-thread = スレッドをフォローする
+post-menu-context-follow-thread = スレッドに参加
 # Context: context
 post-menu-context-loading = 読み込み中
 # Context: context
@@ -1988,7 +1988,7 @@ post-menu-context-settings = 設定
 # Context: context
 post-menu-context-unfollow-post = 投稿のフォローを解除する
 # Context: context
-post-menu-context-unfollow-thread = スレッドのフォローを解除する
+post-menu-context-unfollow-thread = スレッドから退出
 # Context: context
 post-menu-context-unlock-post = 投稿のロックを解除する
 # Context: context
@@ -5179,7 +5179,7 @@ search-date-weekday = { $count ->
         [5] 金
        *[6] 土
     }
-timeline-message-actions-translate = 翻訳（ブラウザーで開く）
+timeline-message-actions-translate = 翻訳
 video-show-player-mute = ミュート
 video-show-player-unmute = ミュート解除
 voice-connection-title = 接続
@@ -5440,3 +5440,116 @@ stage-accept-invite = 承認して発言
 stage-decline-invite = 辞退
 # Context: stage
 stage-audience-more = 他 { $count } 人
+
+attachments-preview-button-hover = ファイルを保存せず、ここにテキストを表示
+attachments-preview-button-preview = プレビュー
+composer-format-bold = 太字
+composer-format-code = コード
+composer-format-code-block = コードブロック
+composer-format-italic = 斜体
+composer-format-quote = 引用
+composer-format-spoiler = ネタバレ
+composer-format-strike = 取り消し線
+composer-format-underline = 下線
+embeds-remove-cancel = キャンセル
+embeds-remove-confirm = すべてのプレビューを削除
+embeds-remove-confirm-body = このメッセージのリンクプレビューを全員に対して削除します。Shift キーを押しながら ✕ をクリックすると、確認を省略できます。
+embeds-remove-confirm-title = すべてのプレビューを削除しますか？
+embeds-remove-embeds = すべてのプレビューを削除
+embeds-remove-unavailable = このメッセージのプレビューは削除できません。
+inbox = 受信トレイ
+inbox-close = 受信トレイを閉じる
+inbox-complete-reminder = 完了にする
+inbox-edit-reminder = リマインダーを編集
+inbox-empty-bookmarks-detail = メッセージを右クリックし、［ブックマークに追加］を選択してください。
+inbox-empty-bookmarks-title = ブックマークはありません
+inbox-empty-mentions-detail = 過去7日間のメンションがここに表示されます。
+inbox-empty-mentions-title = 最近のメンションはありません
+inbox-empty-reminders-detail = メッセージを右クリックし、［リマインダーを作成］を選択してください。
+inbox-empty-reminders-title = リマインダーはありません
+inbox-empty-unread-detail = 未読の会話がここに表示されます。
+inbox-empty-unread-title = すべて確認済みです
+inbox-loading = 受信トレイを読み込み中
+inbox-mark-read = 既読にする
+inbox-older-bookmarks = 以前のブックマーク
+inbox-older-mentions = 以前のメンション
+inbox-reload = 受信トレイを再読み込み
+inbox-remind-1-hour = 1時間後
+inbox-remind-20-minutes = 20分後
+inbox-remind-3-hours = 3時間後
+inbox-remind-custom = 日時を指定…
+inbox-remind-next-week = 来週の9:00
+inbox-remind-tomorrow = 明日の9:00
+inbox-reminder-due = 予定 · { $time }
+inbox-reminder-invalid = YYYY-MM-DD HH:MM 形式で入力してください。
+inbox-reminder-overdue = 期限超過 · { $time }
+inbox-reminder-past = 未来の日時を選択してください。
+inbox-reminder-save = リマインダーを保存
+inbox-reminder-time = 日時（YYYY-MM-DD HH:MM）
+inbox-reminder-title = リマインダーを設定
+inbox-remove-bookmark = ブックマークを削除
+inbox-retry = 再試行
+inbox-tab-bookmarks = ブックマーク
+inbox-tab-mentions = メンション
+inbox-tab-reminders = リマインダー
+inbox-tab-unread = 未読
+inbox-unavailable = 接続が切断されている間は受信トレイを利用できません。
+inbox-unknown-conversation = 不明な会話
+inbox-unread-loading = 未読メッセージを読み込み中
+inbox-unread-none-loaded = プレビューできる未読メッセージはありません。
+notification-settings-unsent-draft-reminder = 未送信のメッセージを通知
+notification-settings-unsent-draft-reminder-description = 会話を離れてから指定の時間が過ぎてもメッセージが未送信の場合、デスクトップ通知を表示します。通知から会話に戻れます。
+notification-settings-unsent-draft-reminder-off = オフ
+post-menu-context-open-in-full-view = 全体表示で開く
+post-menu-context-pins = ピン留めメッセージ
+post-menu-context-search = 検索
+post-menu-settings-hide-after-hint = 指定期間アクティビティがないスレッドは、チャンネル一覧に表示されなくなります。
+post-menu-settings-post-name = 投稿名
+post-menu-settings-slowmode-hint = スローモードを回避する権限がないメンバーは、設定された間隔ごとに1件だけメッセージを送信できます。
+post-menu-settings-spoiler-channel = ネタバレチャンネル
+post-menu-settings-spoiler-channel-detail = このチャンネルをネタバレありに設定します。物語の展開や慎重な扱いが必要な話題は、利用者が表示を選ぶまで隠れます。
+post-menu-settings-thread-name = スレッド名
+settings-instant-mobile-push = モバイルに即時通知
+settings-instant-mobile-push-description = このパソコンが使用中と見なされる間、Discord はモバイル通知を保留します。この設定を有効にすると通話中もこのセッションが退席中になり、スマートフォンに即時通知が届きます。他のユーザーにも退席中と表示されます。
+slowmode-immune = スローモードの対象外
+text-preview-viewer-diagram-failed = 図を表示できませんでした
+text-preview-viewer-image = 画像
+text-preview-viewer-loading = プレビューを読み込み中…
+text-preview-viewer-rendered = 整形表示
+text-preview-viewer-source = ソース
+text-preview-viewer-truncated = 整形表示は文書の冒頭部分のみです。全文を読むには［ソース］に切り替えてください。
+thread-pane-close = 閉じる
+thread-pane-empty = このスレッドにはまだメッセージがありません。
+thread-pane-failed = このスレッドを読み込めませんでした。
+thread-pane-loading = スレッドを読み込み中…
+thread-pane-message-hint = 「{ $thread }」にメッセージを送信
+thread-pane-not-sent = 送信できませんでした。スレッドを開いて再試行してください。
+thread-pane-started-by = 作成者: { $name }
+timeline-message-actions-bookmark-message = ブックマークに追加
+timeline-message-actions-create-reminder = リマインダーを作成
+timeline-message-actions-show-original = 原文を表示
+timeline-message-translated = （翻訳済み）
+timeline-message-translating = 翻訳中…
+translation-endpoint-label = エンドポイント
+translation-engine-google = Google 翻訳
+translation-engine-google-description = 無料の非公式エンドポイントです。キーは不要ですが、リクエスト数が制限される場合があります。
+translation-engine-openai = OpenAI 互換 API
+translation-error-endpoint = 翻訳できませんでした。エンドポイントには HTTPS を使用してください。localhost では HTTP も使用できます。
+translation-error-missing-key = 翻訳できませんでした。先に設定で API キーを保存してください。
+translation-error-network = 翻訳できませんでした。サービスに接続できません。
+translation-error-rate-limited = 翻訳できませんでした。サービスがリクエスト数を制限しています。後で再試行してください。
+translation-error-response = 翻訳できませんでした。サービスから想定外の応答が返されました。
+translation-error-too-long = 翻訳できませんでした。メッセージが長すぎます。
+translation-error-unauthorized = 翻訳できませんでした。API キーが拒否されました。
+translation-group = メッセージ翻訳
+translation-key-description = OS の資格情報ストアにのみ保存されます。
+translation-key-failed = OS の資格情報ストアを利用できません。
+translation-key-label = API キー
+translation-key-remove = キーを削除
+translation-key-removed = API キーを削除しました。
+translation-key-save = キーを保存
+translation-key-saved = API キーを保存しました。
+translation-language-description = メッセージの地球アイコンを押すと、そのメッセージのテキストのみが選択したサービスに送信されます。
+translation-language-follow = Serein の表示言語と同じ
+translation-language-label = 翻訳先の言語
+translation-model-label = モデル
