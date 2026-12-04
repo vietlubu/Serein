@@ -866,35 +866,46 @@ fn draw_block(
 	id: model::Id,
 	opening: &mut Option<String>,
 ) {
-	let inset = f32::from(block.quote) * 14.0 + f32::from(block.list) * 22.0;
-	if let BlockKind::Heading(..) = block.kind
-		&& index > 0
-	{
+	const LIST_INDENT: f32 = 22.0;
+	const BODY_SIZE: f32 = 15.0;
+	let inset = f32::from(block.quote) * 14.0 + f32::from(block.list) * LIST_INDENT;
+	let heading = match block.kind {
+		BlockKind::Heading(level, _) => Some(level),
+		_ => None,
+	};
+	let size = heading.map_or(BODY_SIZE, |level| {
+		[26.0, 22.0, 18.0, 16.0, 14.0, 13.0][usize::from(level.clamp(1, 6) - 1)]
+	});
+	if heading.is_some() && index > 0 {
 		ui.add_space(12.0);
 	}
 	let response = ui.horizontal_top(|ui| {
 		ui.spacing_mut().item_spacing.x = 0.0;
-		match &block.marker {
-			Some(marker) => {
-				ui.add_space((inset - 22.0).max(0.0));
-				let (rect, _) = ui.allocate_exact_size(egui::vec2(22.0, 20.0), Sense::hover());
-				ui.painter().text(
-					rect.left_top() + egui::vec2(0.0, 1.0),
-					egui::Align2::LEFT_TOP,
-					marker,
-					FontId::proportional(14.0),
-					MUTED,
-				);
-			}
-			None => ui.add_space(inset),
+		if let Some(marker) = &block.marker {
+			ui.add_space((inset - LIST_INDENT).max(0.0));
+			let label =
+				ui.painter()
+					.layout_no_wrap(marker.clone(), FontId::proportional(size), MUTED);
+			let gutter = LIST_INDENT.max(label.size().x + 5.0);
+			ui.allocate_ui_with_layout(
+				egui::vec2(gutter, 0.0),
+				egui::Layout::top_down(egui::Align::Min),
+				|ui| {
+					ui.set_width(gutter);
+					// Use the same row layout as the body so both share a first-line baseline.
+					ui.horizontal_wrapped(|ui| {
+						ui.add(egui::Label::new(label).selectable(false).extend())
+					});
+				},
+			);
+		} else {
+			ui.add_space(inset);
 		}
 		ui.vertical(|ui| {
 			ui.set_width(ui.available_width());
 			ui.spacing_mut().item_spacing.y = 4.0;
 			match &block.kind {
 				BlockKind::Heading(level, spans) => {
-					let size =
-						[26.0, 22.0, 18.0, 16.0, 14.0, 13.0][usize::from((*level).clamp(1, 6) - 1)];
 					text(ui, spans, size, true, opening);
 					if *level <= 2 {
 						ui.add_space(2.0);
@@ -906,7 +917,7 @@ fn draw_block(
 						);
 					}
 				}
-				BlockKind::Paragraph(spans) => text(ui, spans, 15.0, false, opening),
+				BlockKind::Paragraph(spans) => text(ui, spans, BODY_SIZE, false, opening),
 				BlockKind::Code {
 					tag,
 					language,
@@ -1212,6 +1223,67 @@ mod tests {
 			BlockKind::Paragraph(spans) | BlockKind::Heading(_, spans) => spans.as_slice(),
 			_ => &[],
 		})
+	}
+
+	#[test]
+	fn list_markers_align_with_the_first_line_even_when_the_text_wraps() {
+		fn find_text<'a>(
+			shape: &'a egui::Shape,
+			value: &str,
+		) -> Option<&'a egui::epaint::TextShape> {
+			match shape {
+				egui::Shape::Text(text) if text.galley.text() == value => Some(text),
+				egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| find_text(shape, value)),
+				_ => None,
+			}
+		}
+		let body = "The item wraps over several lines at a narrow preview width.";
+		for (syntax, marker) in [
+			("- ", "•"),
+			("123. ", "123."),
+			("- [x] ", "[x]"),
+			("- [ ] ", "[ ]"),
+		] {
+			let document = parse("a.md", format!("{syntax}{body}").as_bytes()).unwrap();
+			let ctx = egui::Context::default();
+			let output = ctx.run_ui(
+				egui::RawInput {
+					screen_rect: Some(Rect::from_min_size(
+						egui::Pos2::ZERO,
+						egui::vec2(250.0, 400.0),
+					)),
+					..Default::default()
+				},
+				|ui| {
+					draw_block(
+						ui,
+						&document.blocks[0],
+						0,
+						&document,
+						&mut [],
+						model::Id(1),
+						&mut None,
+					)
+				},
+			);
+			let find = |value| {
+				output
+					.shapes
+					.iter()
+					.find_map(|shape| find_text(&shape.shape, value))
+					.unwrap()
+			};
+			let marker = find(marker);
+			let body = find(body);
+			let baseline = |text: &egui::epaint::TextShape| {
+				let row = &text.galley.rows[0];
+				text.pos.y + row.pos.y + row.glyphs[0].pos.y
+			};
+			assert!(body.galley.rows.len() > 1);
+			assert!((baseline(marker) - baseline(body)).abs() <= 1.0);
+			assert!(marker.pos.x + marker.galley.size().x < body.pos.x);
+			output.drop_without_applying_deltas();
+		}
 	}
 
 	#[test]
