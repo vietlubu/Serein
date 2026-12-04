@@ -71,18 +71,21 @@ impl State {
 		Some(Command::Sticker(id))
 	}
 	pub fn sticker_requires_nitro(&self, sticker: &Sticker) -> bool {
+		self.sticker_requires_nitro_in(self.selected, sticker)
+	}
+	fn sticker_requires_nitro_in(&self, channel: Option<Id>, sticker: &Sticker) -> bool {
 		!self.stickers.external_allowed
 			&& sticker.guild_id.is_some()
 			&& sticker.guild_id
-				!= self
-					.selected
+				!= channel
 					.and_then(|id| self.channel(id))
 					.and_then(|c| c.guild)
 	}
 	pub fn can_send_sticker(&self, sticker: &Sticker) -> bool {
-		let Some(channel) = self.selected else {
-			return false;
-		};
+		self.selected
+			.is_some_and(|channel| self.can_send_sticker_to(channel, sticker))
+	}
+	pub fn can_send_sticker_to(&self, channel: Id, sticker: &Sticker) -> bool {
 		let guild = self.channel(channel).and_then(|c| c.guild);
 		if let Some(owner) = sticker.guild_id.and_then(|id| self.guild(id))
 			&& !owner
@@ -92,11 +95,11 @@ impl State {
 		{
 			return false;
 		}
-
 		sticker.valid()
 			&& sticker.available
-			&& self.can_send(channel)
-			&& !self.sticker_requires_nitro(sticker)
+			&& self.showing(channel)
+			&& self.can_send_to(channel)
+			&& !self.sticker_requires_nitro_in(Some(channel), sticker)
 			&& (sticker.guild_id.is_none()
 				|| sticker.guild_id == guild
 				|| guild.is_none()
@@ -104,16 +107,21 @@ impl State {
 					== Some(true))
 	}
 	pub fn prepare_sticker_send(&mut self, sticker: &Sticker) -> Option<Command> {
-		if !self.can_send_sticker(sticker) {
-			self.status = if self.sticker_requires_nitro(sticker) {
+		self.prepare_sticker_send_to(self.selected?, sticker)
+	}
+	pub fn prepare_sticker_send_to(&mut self, channel: Id, sticker: &Sticker) -> Option<Command> {
+		if !self.can_send_sticker_to(channel, sticker) {
+			self.status = if self.sticker_requires_nitro_in(Some(channel), sticker) {
 				"Nitro is required to use this sticker outside its server"
 			} else {
 				"This sticker is unavailable in this conversation"
 			};
 			return None;
 		}
-		self.prepare_message(&[], Some(sticker), false)
+		let content = (self.selected != Some(channel)).then_some("");
+		self.prepare_message_content(channel, &[], Some(sticker), false, content, None)
 	}
+
 	/// Resolve an SDK sticker id only from the bounded catalog already known to this session.
 	pub fn prepare_sticker_id_send(&mut self, id: Id) -> Option<Command> {
 		let sticker = self
