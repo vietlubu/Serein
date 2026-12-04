@@ -87,7 +87,17 @@ impl ExternalUpload {
 			prompt.result = Some(result);
 		}
 	}
-	pub fn show(&mut self, ctx: &Context, state: &mut State, draft_changes: &mut Vec<Id>) {
+	#[cfg(test)]
+	fn show(&mut self, ctx: &Context, state: &mut State, draft_changes: &mut Vec<Id>) {
+		self.show_with_peek(ctx, state, draft_changes, &mut Default::default());
+	}
+	pub(super) fn show_with_peek(
+		&mut self,
+		ctx: &Context,
+		state: &mut State,
+		draft_changes: &mut Vec<Id>,
+		thread_pane: &mut crate::thread_pane::ThreadPaneUi,
+	) {
 		let Some(prompt) = &mut self.prompt else {
 			return;
 		};
@@ -97,7 +107,7 @@ impl ExternalUpload {
 			self.request = None;
 			return;
 		}
-		let same_channel = state.selected == Some(prompt.channel) && state.can_send(prompt.channel);
+		let same_channel = state.showing(prompt.channel) && state.can_send_to(prompt.channel);
 		if !same_channel && prompt.running {
 			self.cancel_requested = true;
 		}
@@ -209,12 +219,17 @@ impl ExternalUpload {
 						.inner
 						.clicked()
 					{
-						if append_link(state, prompt.channel, link) {
-							draft_changes.push(prompt.channel);
-							close = true;
+						let added = if state.selected == Some(prompt.channel) {
+							let added = append_link(state, prompt.channel, link);
+							if added {
+								draft_changes.push(prompt.channel);
+							}
+							added
 						} else {
-							prompt.draft_full = true;
-						}
+							thread_pane.append_link(state, prompt.channel, link)
+						};
+						close = added;
+						prompt.draft_full = !added;
 					}
 					if dialog::action(ui, "public-upload-copy", dialog::Action::Neutral).clicked() {
 						ctx.copy_text(link.clone());
@@ -338,27 +353,29 @@ fn error_key(error: Error) -> &'static str {
 	}
 }
 fn append_link(state: &mut State, channel: Id, link: &str) -> bool {
+	if !state.drafts.contains_key(&channel) && state.drafts.len() >= 64 {
+		return false;
+	}
 	let draft = state.drafts.get(&channel).map_or("", String::as_str);
+	let Some(updated) = link_draft(state, draft, link) else {
+		return false;
+	};
+	state.drafts.insert(channel, updated);
+	true
+}
+pub(super) fn link_draft(state: &State, draft: &str, link: &str) -> Option<String> {
 	let separator = if draft.is_empty() || draft.ends_with(char::is_whitespace) {
 		""
 	} else {
 		"\n"
 	};
 	let added = separator.len() + link.len();
-	if !state.drafts.contains_key(&channel) && state.drafts.len() >= 64 {
-		return false;
-	}
 	if draft.chars().count() + added > state.content_limit()
 		|| state.draft_bytes() + added > MAX_DRAFT_BYTES
 	{
-		return false;
+		return None;
 	}
-	let mut updated = String::with_capacity(draft.len() + added);
-	updated.push_str(draft);
-	updated.push_str(separator);
-	updated.push_str(link);
-	state.drafts.insert(channel, updated);
-	true
+	Some(format!("{draft}{separator}{link}"))
 }
 #[cfg(test)]
 mod tests {
