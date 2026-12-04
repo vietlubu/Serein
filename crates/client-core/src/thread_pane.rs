@@ -311,6 +311,42 @@ mod tests {
 	}
 
 	#[test]
+	fn thread_attachment_uses_the_peek_and_keeps_parent_draft_and_reply() {
+		let mut state = seeded();
+		let parent = Id(10);
+		let thread = Id(30);
+		let parent_reply = crate::Reply::to(Id(50));
+		state.drafts.insert(parent, "Parent draft".into());
+		state.reply = Some(parent_reply);
+
+		let mut reply = crate::Reply::to(Id(100));
+		reply.mention = false;
+		let command = state
+			.prepare_thread_send(thread, "", &["thread.txt"], Some(reply))
+			.expect("attachment-only messages can reply in a visible thread");
+		assert!(matches!(command, Command::Send {
+			channel, content, reply: Some(sent), ..
+		} if channel == thread && content.is_empty() && sent == reply));
+		assert_eq!(state.pending.last().unwrap().attachments, ["thread.txt"]);
+		assert_eq!(state.drafts[&parent], "Parent draft");
+		assert_eq!(state.reply, Some(parent_reply));
+
+		state.gateway_connected = false;
+		assert!(
+			state
+				.prepare_thread_send(thread, "", &["thread.txt"], None)
+				.is_none()
+		);
+		state.gateway_connected = true;
+		state.close_thread_pane();
+		assert!(
+			state
+				.prepare_thread_send(thread, "", &["thread.txt"], None)
+				.is_none()
+		);
+	}
+
+	#[test]
 	fn peek_reactions_use_the_thread_and_settle_after_close() {
 		use crate::reactions;
 		let mut state = seeded();
