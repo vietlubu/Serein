@@ -3654,6 +3654,8 @@ impl MessagingUi {
 			.as_ref()
 			.is_some_and(|c| c.kind == 1 && c.guild.is_none());
 		let shortcuts_available = self.shortcuts_available(state);
+		let compact_thread_header = ui.available_width() < 640.0
+			&& channel.as_ref().is_some_and(|c| matches!(c.kind, 10..=12));
 		ui.horizontal_centered(|ui| {
 			ui.spacing_mut().item_spacing.x = 8.0;
 			let voice_chat_label = language.text(if self.voice_chat_open {
@@ -3724,7 +3726,11 @@ impl MessagingUi {
 						});
 					if let Some((parent, kind, name)) = parent {
 						icons::inline(ui, header_icon(kind), 22.0, colors.muted);
-						let max = (ui.available_width() * 0.3).min(240.0);
+						let max = if compact_thread_header {
+							(ui.available_width() - 330.0).clamp(24.0, 110.0)
+						} else {
+							(ui.available_width() * 0.3).min(240.0)
+						};
 						let response = ui
 							.scope(|ui| {
 								ui.set_max_width(max);
@@ -3963,11 +3969,11 @@ impl MessagingUi {
 						self.pins_anchor =
 							(self.search.open && self.search.pins()).then_some(pins.rect);
 					}
-					if let Some(c) = channel
+					if let Some(parent) = channel
 						.as_ref()
-						.filter(|c| c.guild.is_some() && matches!(c.kind, 0 | 5 | 15 | 16))
+						.and_then(|c| state.thread_list_parent(c.id))
 					{
-						let allowed = state.can_archive(c.id, model::archives::Kind::Public);
+						let allowed = state.can_archive(parent, model::archives::Kind::Public);
 						let archive = ui
 							.add_enabled_ui(allowed, |ui| {
 								icons::button(
@@ -3979,7 +3985,7 @@ impl MessagingUi {
 							})
 							.inner;
 						if archive.clicked() {
-							self.archive_parent = Some(c.id);
+							self.archive_parent = Some(parent);
 						}
 					}
 					if channel
