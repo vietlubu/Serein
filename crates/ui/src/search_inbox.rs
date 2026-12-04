@@ -620,7 +620,8 @@ impl SearchUi {
 										result_placeholders(ui, "inbox-unread-loading", 1);
 										// Previews load lazily, one at a time, as cards scroll in.
 										if !card.loading
-											&& click.is_none() && ui.is_rect_visible(ui.min_rect())
+											&& click.is_none()
+											&& ui.is_rect_visible(ui.min_rect())
 										{
 											*click = Some(Click::Load(card.channel));
 										}
