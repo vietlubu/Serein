@@ -1703,22 +1703,23 @@ impl DiscordApi {
 			Command::ThreadStarter {
 				thread,
 				parent,
+				message,
 				request,
 			} => {
-				// A thread shares its id with its starter. Normal-user sessions read one
+				// Normal-user sessions read the referenced parent
 				// message through history, not the bot-only single-message endpoint.
 				// Never use a neighbor.
 				let result = self
 					.request(
 						Method::GET,
-						&format!("/channels/{parent}/messages?limit=1&around={thread}"),
+						&format!("/channels/{parent}/messages?limit=1&around={message}"),
 						None,
 					)
 					.await
 					.and_then(|bytes| {
 						let [dto] =
 							decode::<[MessageDto; 1]>(&bytes).map_err(|_| Failure::Protocol)?;
-						if dto.id != thread || dto.channel_id != parent {
+						if dto.id != message || dto.channel_id != parent {
 							return Err(Failure::Protocol);
 						}
 						Ok(dto.into_model())
@@ -4983,6 +4984,7 @@ mod tests {
 				api.execute(Command::ThreadStarter {
 					thread: Id(70),
 					parent: Id(20),
+					message: Id(70),
 					request: 7,
 				}),
 			)
