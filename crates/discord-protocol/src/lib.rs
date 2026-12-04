@@ -1181,10 +1181,10 @@ impl MessageDto {
 			.as_ref()
 			.filter(|reference| {
 				// Poll results (46) reference the closed poll for "View Poll".
-				matches!(self.kind, 19 | 23 | 46)
+				(matches!(self.kind, 19 | 23 | 46) && reference.channel_id == Some(self.channel_id)
+					|| self.kind == 21 && reference.channel_id != Some(self.channel_id))
 					&& self.flags & (1 << 1) == 0
 					&& reference.kind == 0
-					&& reference.channel_id == Some(self.channel_id)
 			})
 			.and_then(|reference| reference.message_id)
 			.filter(|id| id.0 > 0 && id.0 < self.id.0);
@@ -1439,6 +1439,19 @@ pub struct ErrorBody {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	#[test]
+	fn thread_starter_system_message_preserves_parent_reference() {
+		let wire = serde_json::json!({
+			"id": "200", "type": 21, "channel_id": "150",
+			"author": {"id": "3", "username": "Synthetic"},
+			"content": "", "message_reference": {"channel_id": "2", "message_id": "100"}
+		});
+		let message = decode::<MessageDto>(&serde_json::to_vec(&wire).unwrap())
+			.unwrap()
+			.into_model();
+		assert_eq!(message.reply_to, Some(Id(100)));
+	}
+
 	#[test]
 	fn thread_created_row_names_its_thread() {
 		let thread = |kind: u8, reference: &str| {

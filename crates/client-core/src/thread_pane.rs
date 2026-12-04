@@ -347,6 +347,29 @@ mod tests {
 	}
 
 	#[test]
+	fn full_thread_reads_the_parent_message_referenced_by_its_start_marker() {
+		let mut state = peek_state();
+		state.select(Id(30));
+		state.history_pending = false;
+		let mut marker = message(40, 30);
+		marker.kind = 21;
+		marker.reply_to = Some(Id(25));
+		state.timeline.insert(marker, false, false).unwrap();
+		let Some(Command::ThreadStarter {
+			thread,
+			parent,
+			message: starter,
+			request,
+		}) = state.request_thread_starter()
+		else {
+			panic!("starter read");
+		};
+		assert_eq!((thread, parent, starter), (Id(30), Id(10), Id(25)));
+		state.apply_thread_starter(thread, request, Ok(message(25, 10)));
+		assert_eq!(state.thread_starter().unwrap().id, Id(25));
+	}
+
+	#[test]
 	fn peek_reactions_use_the_thread_and_settle_after_close() {
 		use crate::reactions;
 		let mut state = seeded();
