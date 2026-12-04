@@ -288,7 +288,7 @@ archives-active-threads = AKTIVE THREADS
 # Context: show
 archives-show-active-threads-come-from-the-session-older-threads-load-25 = Aktive Threads stammen aus der Sitzung. Ältere Threads laden jeweils 25. Beim Öffnen werden Nachrichten geladen, ohne beizutreten.
 # Context: show
-archives-show-archives-active-threads = Aktive Threads archivieren
+archives-show-archives-active-threads = aktive Threads
 # Context: show
 archives-show-archives-are-unavailable-while-disconnected-or-without-channel-access = Bei getrennter Verbindung oder ohne Kanalzugriff sind Archive nicht verfügbar.
 # Context: show
@@ -2125,7 +2125,7 @@ post-menu-context-settings = Einstellungen
 # Context: context
 post-menu-context-unfollow-post = Dem Beitrag nicht mehr folgen
 # Context: context
-post-menu-context-unfollow-thread = Dem Thread nicht mehr folgen
+post-menu-context-unfollow-thread = Thread verlassen
 # Context: context
 post-menu-context-unlock-post = Beitrag entsperren
 # Context: context
@@ -4100,7 +4100,7 @@ timeline-message-actions-mark-unread = Als ungelesen markieren
 timeline-message-actions-pin-message = Nachricht anpinnen
 # Context: message_actions
 timeline-message-actions-reply = Antworten
-timeline-message-actions-translate = Übersetzen (öffnet Browser)
+timeline-message-actions-translate = Übersetzen
 # Context: message_actions
 timeline-message-actions-unpin-message = Pin der Nachricht entfernen
 # Context: message_actions
@@ -7236,3 +7236,74 @@ inbox-mention-count =
     }
 inbox-unreads = Ungelesen
 inbox-mark-visible-read = Sichtbare als gelesen markieren
+
+attachments-preview-button-hover = Dateitext hier anzeigen, ohne die Datei zu speichern
+attachments-preview-button-preview = Vorschau
+composer-format-bold = Fett
+composer-format-code = Code
+composer-format-code-block = Codeblock
+composer-format-italic = Kursiv
+composer-format-quote = Zitat
+composer-format-spoiler = Spoiler
+composer-format-strike = Durchgestrichen
+composer-format-underline = Unterstrichen
+embeds-remove-cancel = Abbrechen
+embeds-remove-confirm = Alle Vorschauen entfernen
+embeds-remove-confirm-body = Damit entfernst du die Linkvorschauen dieser Nachricht für alle. Halte beim Klick auf ✕ die Umschalttaste gedrückt, um diese Bestätigung zu überspringen.
+embeds-remove-confirm-title = Alle Vorschauen entfernen?
+embeds-remove-embeds = Alle Vorschauen entfernen
+embeds-remove-unavailable = Die Vorschauen dieser Nachricht lassen sich nicht entfernen.
+notification-settings-unsent-draft-reminder = An nicht gesendete Nachrichten erinnern
+notification-settings-unsent-draft-reminder-description = Zeigt eine Desktop-Benachrichtigung, wenn eine Nachricht nach dem Verlassen der Unterhaltung so lange ungesendet bleibt. Klicke darauf, um zur Unterhaltung zurückzukehren.
+notification-settings-unsent-draft-reminder-off = Aus
+post-menu-context-open-in-full-view = In Vollansicht öffnen
+post-menu-context-pins = Angeheftete Nachrichten
+post-menu-context-search = Suchen
+post-menu-settings-hide-after-hint = Threads verschwinden nach der angegebenen Inaktivitätsdauer aus der Kanalliste.
+post-menu-settings-post-name = Beitragsname
+post-menu-settings-slowmode-hint = Mitglieder können pro Intervall nur eine Nachricht senden, es sei denn, sie dürfen den Slowmode umgehen.
+post-menu-settings-spoiler-channel = Spoiler-Kanal
+post-menu-settings-spoiler-channel-detail = Kennzeichne diesen Kanal als Spoiler-Kanal. Wendungen der Handlung und andere sensible Themen bleiben verborgen, bis Nutzer sie anzeigen möchten.
+post-menu-settings-thread-name = Threadname
+settings-instant-mobile-push = Sofortige Push-Mitteilungen aufs Handy
+settings-instant-mobile-push-description = Discord verzögert Mitteilungen aufs Handy, solange dieser Computer aktiv erscheint. Setzt diese Sitzung auch in Sprachanrufen immer auf Abwesend, damit Mitteilungen sofort auf deinem Handy ankommen. Andere sehen dich als abwesend.
+slowmode-immune = Vom Slowmode ausgenommen
+text-preview-viewer-diagram-failed = Diagramm konnte nicht angezeigt werden
+text-preview-viewer-image = Bild
+text-preview-viewer-loading = Vorschau wird geladen…
+text-preview-viewer-rendered = Formatiert
+text-preview-viewer-source = Quelltext
+text-preview-viewer-truncated = Nur der Anfang des Dokuments wird formatiert angezeigt. Wechsle zum Quelltext, um alles zu lesen.
+thread-pane-close = Schließen
+thread-pane-empty = Dieser Thread enthält noch keine Nachrichten.
+thread-pane-failed = Dieser Thread konnte nicht geladen werden.
+thread-pane-loading = Thread wird geladen…
+thread-pane-message-hint = Nachricht in „{ $thread }“
+thread-pane-not-sent = Nicht gesendet. Öffne den Thread und versuche es erneut.
+thread-pane-started-by = Gestartet von { $name }
+timeline-message-actions-show-original = Original anzeigen
+timeline-message-translated = (übersetzt)
+timeline-message-translating = Wird übersetzt…
+translation-endpoint-label = Endpunkt
+translation-engine-google = Google Übersetzer
+translation-engine-google-description = Kostenloser, inoffizieller Endpunkt ohne Schlüssel. Die Zahl der Anfragen kann begrenzt sein.
+translation-engine-openai = OpenAI-kompatible API
+translation-error-endpoint = Übersetzung fehlgeschlagen. Der Endpunkt muss HTTPS verwenden. Für localhost ist HTTP erlaubt.
+translation-error-missing-key = Übersetzung fehlgeschlagen. Speichere zuerst einen API-Schlüssel in den Einstellungen.
+translation-error-network = Übersetzung fehlgeschlagen. Der Dienst ist nicht erreichbar.
+translation-error-rate-limited = Übersetzung fehlgeschlagen. Der Dienst begrenzt die Anfragen. Versuche es später erneut.
+translation-error-response = Übersetzung fehlgeschlagen. Der Dienst hat unerwartet geantwortet.
+translation-error-too-long = Übersetzung fehlgeschlagen. Die Nachricht ist zu lang.
+translation-error-unauthorized = Übersetzung fehlgeschlagen. Der API-Schlüssel wurde abgelehnt.
+translation-group = Nachrichtenübersetzung
+translation-key-description = Wird nur im Anmeldedatenspeicher des Betriebssystems gespeichert.
+translation-key-failed = Der Anmeldedatenspeicher des Betriebssystems ist nicht verfügbar.
+translation-key-label = API-Schlüssel
+translation-key-remove = Schlüssel entfernen
+translation-key-removed = API-Schlüssel entfernt.
+translation-key-save = Schlüssel speichern
+translation-key-saved = API-Schlüssel gespeichert.
+translation-language-description = Die Weltkugel an einer Nachricht sendet nur den Text dieser Nachricht an den ausgewählten Dienst.
+translation-language-follow = Gleiche Sprache wie Serein
+translation-language-label = Übersetzen in
+translation-model-label = Modell

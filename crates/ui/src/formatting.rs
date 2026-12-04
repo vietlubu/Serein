@@ -254,11 +254,12 @@ pub(super) fn keep_editor_focus(response: &egui::Response) {
 			(pointer.primary_pressed() || pointer.primary_released())
 				.then(|| pointer.interact_pos())
 				.flatten()
-		}) && ctx.layer_id_at(pointer)
-		== Some(egui::LayerId::new(
-			egui::Order::Foreground,
-			toolbar_id(response.id),
-		)) {
+		})
+		&& ctx.layer_id_at(pointer)
+			== Some(egui::LayerId::new(
+				egui::Order::Foreground,
+				toolbar_id(response.id),
+			)) {
 		response.request_focus();
 	}
 }

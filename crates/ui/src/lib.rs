@@ -8036,7 +8036,8 @@ impl MessagingUi {
 			.channel_menu
 			.posts
 			.full_view_requested
-			.take()) && let Some(command) = state.select(thread)
+			.take())
+			&& let Some(command) = state.select(thread)
 		{
 			commands.push(command);
 		}

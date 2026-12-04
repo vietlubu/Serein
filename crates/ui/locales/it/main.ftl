@@ -288,7 +288,7 @@ archives-active-threads = THREAD ATTIVI
 # Context: show
 archives-show-active-threads-come-from-the-session-older-threads-load-25 = I thread attivi provengono dalla sessione; i thread più vecchi ne caricano 25 alla volta. L'apertura carica i messaggi senza unirsi.
 # Context: show
-archives-show-archives-active-threads = archivia le discussioni attive
+archives-show-archives-active-threads = discussioni attive
 # Context: show
 archives-show-archives-are-unavailable-while-disconnected-or-without-channel-access = Gli archivi non sono disponibili quando si è disconnessi o senza accesso al canale.
 # Context: show
@@ -2088,7 +2088,7 @@ post-menu-context-follow-this-post-to-change-its-notifications = Segui questo po
 # Context: context
 post-menu-context-follow-this-thread-to-change-its-notifications = Segui questo thread per modificare le sue notifiche.
 # Context: context
-post-menu-context-follow-thread = Segui la discussione
+post-menu-context-follow-thread = Unisciti alla discussione
 # Context: context
 post-menu-context-loading = Caricamento
 # Context: context
@@ -2119,7 +2119,7 @@ post-menu-context-settings = impostazioni
 # Context: context
 post-menu-context-unfollow-post = Smetti di seguire il post
 # Context: context
-post-menu-context-unfollow-thread = Smetti di seguire la discussione
+post-menu-context-unfollow-thread = Lascia la discussione
 # Context: context
 post-menu-context-unlock-post = Sblocca posta
 # Context: context
@@ -4086,7 +4086,7 @@ timeline-message-actions-mark-unread = Segna come non letto
 timeline-message-actions-pin-message = Appunta il messaggio
 # Context: message_actions
 timeline-message-actions-reply = Rispondere
-timeline-message-actions-translate = Traduci (apre il browser)
+timeline-message-actions-translate = Traduci
 # Context: message_actions
 timeline-message-actions-unpin-message = Sblocca il messaggio
 # Context: message_actions
@@ -7222,3 +7222,74 @@ inbox-mention-count =
     }
 inbox-unreads = Non letti
 inbox-mark-visible-read = Segna i visibili come letti
+
+attachments-preview-button-hover = Mostra qui il testo del file senza salvarlo
+attachments-preview-button-preview = Anteprima
+composer-format-bold = Grassetto
+composer-format-code = Codice
+composer-format-code-block = Blocco di codice
+composer-format-italic = Corsivo
+composer-format-quote = Citazione
+composer-format-spoiler = Spoiler
+composer-format-strike = Barrato
+composer-format-underline = Sottolineato
+embeds-remove-cancel = Annulla
+embeds-remove-confirm = Rimuovi tutte le anteprime
+embeds-remove-confirm-body = Rimuove per tutti le anteprime dei link in questo messaggio. Tieni premuto Maiusc mentre fai clic su ✕ per saltare la conferma.
+embeds-remove-confirm-title = Rimuovere tutte le anteprime?
+embeds-remove-embeds = Rimuovi tutte le anteprime
+embeds-remove-unavailable = Non puoi rimuovere le anteprime di questo messaggio.
+notification-settings-unsent-draft-reminder = Ricordami i messaggi non inviati
+notification-settings-unsent-draft-reminder-description = Mostra una notifica sul desktop se un messaggio rimane non inviato per questo intervallo dopo che lasci la conversazione. Fai clic sulla notifica per tornarci.
+notification-settings-unsent-draft-reminder-off = Disattivato
+post-menu-context-open-in-full-view = Apri in vista completa
+post-menu-context-pins = Messaggi fissati
+post-menu-context-search = Cerca
+post-menu-settings-hide-after-hint = Le discussioni scompaiono dall’elenco dei canali dopo il periodo di inattività indicato.
+post-menu-settings-post-name = Nome del post
+post-menu-settings-slowmode-hint = I membri possono inviare un messaggio per intervallo, salvo che abbiano il permesso di ignorare la modalità lenta.
+post-menu-settings-spoiler-channel = Canale con spoiler
+post-menu-settings-spoiler-channel-detail = Contrassegna il canale come contenente spoiler. Colpi di scena, argomenti delicati e altre discussioni sensibili rimangono nascosti finché gli utenti non scelgono di vederli.
+post-menu-settings-thread-name = Nome della discussione
+settings-instant-mobile-push = Notifiche mobili immediate
+settings-instant-mobile-push-description = Discord ritarda le notifiche sul telefono mentre questo computer sembra attivo. Imposta sempre la sessione come inattiva, anche nelle chiamate vocali, per ricevere subito le notifiche sul telefono. Per gli altri risulti inattivo.
+slowmode-immune = Esente dalla modalità lenta
+text-preview-viewer-diagram-failed = Impossibile visualizzare il diagramma
+text-preview-viewer-image = immagine
+text-preview-viewer-loading = Caricamento dell’anteprima…
+text-preview-viewer-rendered = Formattato
+text-preview-viewer-source = Sorgente
+text-preview-viewer-truncated = Solo l’inizio del documento è formattato. Passa a Sorgente per leggerlo tutto.
+thread-pane-close = Chiudi
+thread-pane-empty = Questa discussione non contiene ancora messaggi.
+thread-pane-failed = Impossibile caricare la discussione.
+thread-pane-loading = Caricamento della discussione…
+thread-pane-message-hint = Scrivi in «{ $thread }»
+thread-pane-not-sent = Non inviato. Apri la discussione per riprovare.
+thread-pane-started-by = Avviato da { $name }
+timeline-message-actions-show-original = Mostra originale
+timeline-message-translated = (tradotto)
+timeline-message-translating = Traduzione in corso…
+translation-endpoint-label = Endpoint
+translation-engine-google = Google Traduttore
+translation-engine-google-description = Endpoint gratuito non ufficiale. Non richiede una chiave e può limitare le richieste.
+translation-engine-openai = API compatibile con OpenAI
+translation-error-endpoint = Traduzione non riuscita. L’endpoint deve usare HTTPS, oppure HTTP su localhost.
+translation-error-missing-key = Traduzione non riuscita. Salva prima una chiave API nelle impostazioni.
+translation-error-network = Traduzione non riuscita. Il servizio non è raggiungibile.
+translation-error-rate-limited = Traduzione non riuscita. Il servizio limita le richieste. Riprova più tardi.
+translation-error-response = Traduzione non riuscita. Il servizio ha restituito una risposta inattesa.
+translation-error-too-long = Traduzione non riuscita. Il messaggio è troppo lungo.
+translation-error-unauthorized = Traduzione non riuscita. La chiave API è stata rifiutata.
+translation-group = Traduzione dei messaggi
+translation-key-description = Salvata solo nell’archivio credenziali di sistema.
+translation-key-failed = L’archivio credenziali di sistema non è disponibile.
+translation-key-label = Chiave API
+translation-key-remove = Rimuovi chiave
+translation-key-removed = Chiave API rimossa.
+translation-key-save = Salva chiave
+translation-key-saved = Chiave API salvata.
+translation-language-description = Il globo su un messaggio invia al servizio selezionato solo il testo di quel messaggio.
+translation-language-follow = Stessa lingua di Serein
+translation-language-label = Traduci in
+translation-model-label = Modello

@@ -289,7 +289,7 @@ archives-active-threads = AKTİF KONULAR
 # Context: show
 archives-show-active-threads-come-from-the-session-older-threads-load-25 = Etkin ileti dizileri oturumdan gelir; eski iş parçacıkları bir seferde 25 yükleniyor. Katılmadan mesajların açılması.
 # Context: show
-archives-show-archives-active-threads = aktif konuları arşivler
+archives-show-archives-active-threads = etkin konu
 # Context: show
 archives-show-archives-are-unavailable-while-disconnected-or-without-channel-access = Bağlantı kesildiğinde veya kanal erişimi olmadığında arşivler kullanılamaz.
 # Context: show
@@ -2089,7 +2089,7 @@ post-menu-context-follow-this-post-to-change-its-notifications = Bildirimlerini 
 # Context: context
 post-menu-context-follow-this-thread-to-change-its-notifications = Bildirimlerini değiştirmek için bu konuyu takip edin.
 # Context: context
-post-menu-context-follow-thread = Konuyu Takip Et
+post-menu-context-follow-thread = Konuya katıl
 # Context: context
 post-menu-context-loading = Yükleniyor
 # Context: context
@@ -2120,7 +2120,7 @@ post-menu-context-settings = ayarlar
 # Context: context
 post-menu-context-unfollow-post = Gönderiyi Takibi Bırak
 # Context: context
-post-menu-context-unfollow-thread = Konuyu Takibi Bırak
+post-menu-context-unfollow-thread = Konudan ayrıl
 # Context: context
 post-menu-context-unlock-post = Gönderinin Kilidini Aç
 # Context: context
@@ -4084,7 +4084,7 @@ timeline-message-actions-mark-unread = Okunmadı Olarak İşaretle
 timeline-message-actions-pin-message = Mesajı sabitle
 # Context: message_actions
 timeline-message-actions-reply = Cevap vermek
-timeline-message-actions-translate = Çevir (tarayıcıda açılır)
+timeline-message-actions-translate = Çevir
 # Context: message_actions
 timeline-message-actions-unpin-message = Mesajın sabitlemesini kaldır
 # Context: message_actions
@@ -7132,3 +7132,74 @@ inbox-mentions = Bahsedilmeler
 inbox-mention-count = { $count } bahsedilme
 inbox-unreads = Okunmamışlar
 inbox-mark-visible-read = Görünenleri okundu olarak işaretle
+
+attachments-preview-button-hover = Dosyayı kaydetmeden metnini burada göster
+attachments-preview-button-preview = Önizleme
+composer-format-bold = Kalın
+composer-format-code = Kod
+composer-format-code-block = Kod bloğu
+composer-format-italic = İtalik
+composer-format-quote = Alıntı
+composer-format-spoiler = Spoiler
+composer-format-strike = Üstü çizili
+composer-format-underline = Altı çizili
+embeds-remove-cancel = İptal
+embeds-remove-confirm = Tüm önizlemeleri kaldır
+embeds-remove-confirm-body = Bu işlem, mesajdaki bağlantı önizlemelerini herkes için kaldırır. Onayı atlamak için ✕ simgesine tıklarken Shift tuşunu basılı tut.
+embeds-remove-confirm-title = Tüm önizlemeler kaldırılsın mı?
+embeds-remove-embeds = Tüm önizlemeleri kaldır
+embeds-remove-unavailable = Bu mesajın önizlemeleri kaldırılamıyor.
+notification-settings-unsent-draft-reminder = Gönderilmemiş mesajları hatırlat
+notification-settings-unsent-draft-reminder-description = Konuşmadan ayrıldıktan sonra bir mesaj bu süre boyunca gönderilmezse masaüstü bildirimi gösterir. Konuşmaya dönmek için bildirime tıkla.
+notification-settings-unsent-draft-reminder-off = Kapalı
+post-menu-context-open-in-full-view = Tam görünümde aç
+post-menu-context-pins = Sabitlenenler
+post-menu-context-search = Ara
+post-menu-settings-hide-after-hint = Belirtilen süre boyunca etkin olmayan konular kanal listesinden gizlenir.
+post-menu-settings-post-name = Gönderi adı
+post-menu-settings-slowmode-hint = Yavaş modu atlama izni olmayan üyeler bu aralıkta yalnızca bir mesaj gönderebilir.
+post-menu-settings-spoiler-channel = Spoiler kanalı
+post-menu-settings-spoiler-channel-detail = Bu kanalı spoiler içeriyor olarak işaretle. Olay örgüsündeki sürprizler ve hassas konular, kullanıcılar görüntülemeyi seçene kadar gizlenir.
+post-menu-settings-thread-name = Konu adı
+settings-instant-mobile-push = Anında mobil bildirim
+settings-instant-mobile-push-description = Bilgisayar etkin göründüğünde Discord telefon bildirimlerini bekletir. Bildirimlerin telefona hemen ulaşması için bu oturumu sesli aramalarda bile boşta gösterir. Başkaları seni boşta görür.
+slowmode-immune = Yavaş moddan muaf
+text-preview-viewer-diagram-failed = Diyagram görüntülenemedi
+text-preview-viewer-image = görsel
+text-preview-viewer-loading = Önizleme yükleniyor…
+text-preview-viewer-rendered = Biçimlendirilmiş
+text-preview-viewer-source = Kaynak
+text-preview-viewer-truncated = Belgenin yalnızca başı biçimlendirilir. Tamamını okumak için Kaynak görünümüne geç.
+thread-pane-close = Kapat
+thread-pane-empty = Bu konuda henüz mesaj yok.
+thread-pane-failed = Bu konu yüklenemedi.
+thread-pane-loading = Konu yükleniyor…
+thread-pane-message-hint = “{ $thread }” konusuna yaz
+thread-pane-not-sent = Gönderilemedi. Yeniden denemek için konuyu aç.
+thread-pane-started-by = Başlatan: { $name }
+timeline-message-actions-show-original = Orijinali göster
+timeline-message-translated = (çevrildi)
+timeline-message-translating = Çevriliyor…
+translation-endpoint-label = Uç nokta
+translation-engine-google = Google Çeviri
+translation-engine-google-description = Ücretsiz ve resmi olmayan uç nokta. Anahtar istemez ve istekleri sınırlayabilir.
+translation-engine-openai = OpenAI uyumlu API
+translation-error-endpoint = Çeviri başarısız. Uç nokta HTTPS kullanmalı. localhost için HTTP kullanılabilir.
+translation-error-missing-key = Çeviri başarısız. Önce ayarlarda bir API anahtarı kaydet.
+translation-error-network = Çeviri başarısız. Hizmete ulaşılamadı.
+translation-error-rate-limited = Çeviri başarısız. Hizmet istekleri sınırlıyor. Daha sonra tekrar dene.
+translation-error-response = Çeviri başarısız. Hizmet beklenmedik bir yanıt verdi.
+translation-error-too-long = Çeviri başarısız. Mesaj çok uzun.
+translation-error-unauthorized = Çeviri başarısız. API anahtarı reddedildi.
+translation-group = Mesaj çevirisi
+translation-key-description = Yalnızca işletim sisteminin kimlik bilgileri deposunda saklanır.
+translation-key-failed = İşletim sisteminin kimlik bilgileri deposu kullanılamıyor.
+translation-key-label = API anahtarı
+translation-key-remove = Anahtarı kaldır
+translation-key-removed = API anahtarı kaldırıldı.
+translation-key-save = Anahtarı kaydet
+translation-key-saved = API anahtarı kaydedildi.
+translation-language-description = Mesajdaki dünya simgesi, seçilen hizmete yalnızca o mesajın metnini gönderir.
+translation-language-follow = Serein ile aynı dil
+translation-language-label = Çeviri dili
+translation-model-label = Model

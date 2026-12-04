@@ -2155,7 +2155,7 @@ post-menu-context-follow-this-post-to-change-its-notifications = Theo dõi bài 
 # Context: context
 post-menu-context-follow-this-thread-to-change-its-notifications = Theo dõi chủ đề này để thay đổi thông báo của nó.
 # Context: context
-post-menu-context-follow-thread = Theo dõi chủ đề
+post-menu-context-follow-thread = Tham gia chủ đề
 # Context: context
 post-menu-context-loading = Đang tải
 # Context: context
@@ -2186,7 +2186,7 @@ post-menu-context-settings = cài đặt
 # Context: context
 post-menu-context-unfollow-post = Hủy theo dõi bài viết
 # Context: context
-post-menu-context-unfollow-thread = Hủy theo dõi chủ đề
+post-menu-context-unfollow-thread = Rời chủ đề
 # Context: context
 post-menu-context-unlock-post = Mở khóa bài đăng
 # Context: context
@@ -4163,7 +4163,7 @@ timeline-message-actions-mark-unread = Đánh dấu là chưa đọc
 timeline-message-actions-pin-message = Ghim tin nhắn
 # Context: message_actions
 timeline-message-actions-reply = Trả lời
-timeline-message-actions-translate = Dịch (mở trình duyệt)
+timeline-message-actions-translate = Dịch
 # Context: message_actions
 timeline-message-actions-unpin-message = Bỏ ghim tin nhắn
 # Context: message_actions
@@ -7216,3 +7216,6 @@ inbox-mentions = Lượt nhắc đến
 inbox-mention-count = { $count } lượt nhắc đến
 inbox-unreads = Chưa đọc
 inbox-mark-visible-read = Đánh dấu mục hiển thị là đã đọc
+
+
+slowmode-immune = Không bị giới hạn bởi chế độ chậm

@@ -288,7 +288,7 @@ archives-active-threads = 活躍討論串
 # Context: show
 archives-show-active-threads-come-from-the-session-older-threads-load-25 = 活躍討論串來自本次工作階段；較舊的討論串每次載入 25 個。開啟只會載入訊息，不會加入。
 # Context: show
-archives-show-archives-active-threads = 封存中的活躍討論串
+archives-show-archives-active-threads = 個活躍討論串
 # Context: show
 archives-show-archives-are-unavailable-while-disconnected-or-without-channel-access = 斷線或無頻道權限時無法使用封存。
 # Context: show
@@ -2095,7 +2095,7 @@ post-menu-context-follow-this-post-to-change-its-notifications = 追蹤這個貼
 # Context: context
 post-menu-context-follow-this-thread-to-change-its-notifications = 追蹤這個討論串，即可變更它的通知。
 # Context: context
-post-menu-context-follow-thread = 追蹤討論串
+post-menu-context-follow-thread = 加入討論串
 # Context: context
 post-menu-context-loading = 載入中
 # Context: context
@@ -2126,7 +2126,7 @@ post-menu-context-settings = 設定
 # Context: context
 post-menu-context-unfollow-post = 取消追蹤貼文
 # Context: context
-post-menu-context-unfollow-thread = 取消追蹤討論串
+post-menu-context-unfollow-thread = 離開討論串
 # Context: context
 post-menu-context-unlock-post = 解除貼文鎖定
 # Context: context
@@ -4107,7 +4107,7 @@ timeline-message-actions-mark-unread = 標為未讀
 timeline-message-actions-pin-message = 釘選訊息
 # Context: message_actions
 timeline-message-actions-reply = 回覆
-timeline-message-actions-translate = 翻譯（開啟瀏覽器）
+timeline-message-actions-translate = 翻譯
 # Context: message_actions
 timeline-message-actions-unpin-message = 取消釘選訊息
 # Context: message_actions
@@ -7142,3 +7142,74 @@ inbox-mentions = 提及
 inbox-mention-count = { $count } 次提及
 inbox-unreads = 未讀
 inbox-mark-visible-read = 將可見項目標為已讀
+
+attachments-preview-button-hover = 無須儲存檔案，直接在此查看文字
+attachments-preview-button-preview = 預覽
+composer-format-bold = 粗體
+composer-format-code = 程式碼
+composer-format-code-block = 程式碼區塊
+composer-format-italic = 斜體
+composer-format-quote = 引用
+composer-format-spoiler = 劇透
+composer-format-strike = 刪除線
+composer-format-underline = 底線
+embeds-remove-cancel = 取消
+embeds-remove-confirm = 移除所有連結預覽
+embeds-remove-confirm-body = 這會為所有人移除此訊息的連結預覽。按住 Shift 再按一下 ✕ 即可略過確認。
+embeds-remove-confirm-title = 移除所有連結預覽？
+embeds-remove-embeds = 移除所有連結預覽
+embeds-remove-unavailable = 無法移除此訊息的連結預覽。
+notification-settings-unsent-draft-reminder = 提醒我有未傳送的訊息
+notification-settings-unsent-draft-reminder-description = 離開對話後，如果訊息在指定時間後仍未傳送，就會顯示桌面通知。按一下通知即可返回對話。
+notification-settings-unsent-draft-reminder-off = 關閉
+post-menu-context-open-in-full-view = 在完整檢視中開啟
+post-menu-context-pins = 釘選訊息
+post-menu-context-search = 搜尋
+post-menu-settings-hide-after-hint = 在指定時間內未有活動的討論串會從頻道清單隱藏。
+post-menu-settings-post-name = 貼文名稱
+post-menu-settings-slowmode-hint = 沒有「略過慢速模式」權限的成員，每個間隔只能傳送一則訊息。
+post-menu-settings-spoiler-channel = 劇透頻道
+post-menu-settings-spoiler-channel-detail = 將此頻道標記為含有劇透。劇情轉折、沉重話題和其他敏感討論會保持隱藏，直到使用者選擇查看。
+post-menu-settings-thread-name = 討論串名稱
+settings-instant-mobile-push = 即時手機推播
+settings-instant-mobile-push-description = 這台電腦顯示為使用中時，Discord 會延後手機通知。啟用後，即使在語音通話中，此工作階段也會一直回報為閒置，讓手機立即收到通知。其他人會看到你處於閒置狀態。
+slowmode-immune = 不受慢速模式限制
+text-preview-viewer-diagram-failed = 無法繪製圖表
+text-preview-viewer-image = 圖片
+text-preview-viewer-loading = 正在載入預覽…
+text-preview-viewer-rendered = 格式化檢視
+text-preview-viewer-source = 原始文字
+text-preview-viewer-truncated = 只有文件開頭會顯示格式。切換至「原始文字」即可閱讀全文。
+thread-pane-close = 關閉
+thread-pane-empty = 此討論串目前沒有訊息。
+thread-pane-failed = 無法載入此討論串。
+thread-pane-loading = 正在載入討論串…
+thread-pane-message-hint = 在「{ $thread }」中傳送訊息
+thread-pane-not-sent = 未傳送。請開啟討論串後重試。
+thread-pane-started-by = 由 { $name } 建立
+timeline-message-actions-show-original = 顯示原文
+timeline-message-translated = （已翻譯）
+timeline-message-translating = 正在翻譯…
+translation-endpoint-label = 端點
+translation-engine-google = Google 翻譯
+translation-engine-google-description = 免費的非官方端點。無須金鑰，可能限制要求頻率。
+translation-engine-openai = 相容 OpenAI 的 API
+translation-error-endpoint = 翻譯失敗。端點必須使用 HTTPS，只有 localhost 可使用 HTTP。
+translation-error-missing-key = 翻譯失敗。請先在設定中儲存 API 金鑰。
+translation-error-network = 翻譯失敗。無法連線至服務。
+translation-error-rate-limited = 翻譯失敗。服務限制了要求頻率，請稍後再試。
+translation-error-response = 翻譯失敗。服務傳回非預期的回應。
+translation-error-too-long = 翻譯失敗。訊息太長。
+translation-error-unauthorized = 翻譯失敗。API 金鑰遭拒絕。
+translation-group = 訊息翻譯
+translation-key-description = 只儲存在作業系統的認證存放區中。
+translation-key-failed = 作業系統的認證存放區無法使用。
+translation-key-label = API 金鑰
+translation-key-remove = 移除金鑰
+translation-key-removed = 已移除 API 金鑰。
+translation-key-save = 儲存金鑰
+translation-key-saved = 已儲存 API 金鑰。
+translation-language-description = 按一下訊息上的地球圖示，只會將該訊息的文字傳送至選定的服務。
+translation-language-follow = 與 Serein 的語言相同
+translation-language-label = 目標語言
+translation-model-label = 模型
