@@ -5461,6 +5461,23 @@ impl Desktop {
 					self.synthetic_id += 1;
 					let mut message = test_support::message(self.synthetic_id, channel);
 					message.author = self.state.user.clone().unwrap();
+					let mentioned = model::mentioned_user_ids(&content);
+					if !mentioned.is_empty() {
+						let guild = self.state.channel(channel).and_then(|c| c.guild);
+						message.mentions = demo_members(&self.state, guild, channel, 0)
+							.slots
+							.into_iter()
+							.flatten()
+							.filter_map(|slot| match slot {
+								model::MemberSlot::Person(member)
+									if mentioned.contains(&member.user.id) =>
+								{
+									Some(member.user)
+								}
+								_ => None,
+							})
+							.collect();
+					}
 					message.content = content;
 					message.sticker_items = sticker
 						.and_then(|id| {
