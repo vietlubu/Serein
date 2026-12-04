@@ -735,9 +735,9 @@ fn verify_mac(candidate: &Path, installed: &Path) -> Result<(), String> {
 	if !status.success() {
 		return Err("The update's macOS signature is invalid.".into());
 	}
-	// This fork publishes ad-hoc signed builds ("TeamIdentifier=not set", not notarized), so
-	// Gatekeeper cannot vouch for them; trust rests on GitHub HTTPS plus SHA256SUMS. A missing
-	// Team ID must still match the installed app, so a Developer ID build is never replaced.
+	// This fork publishes Apple Development signed builds that are not notarized, so Gatekeeper
+	// cannot vouch for them; trust rests on GitHub HTTPS plus SHA256SUMS. The Team ID (or its
+	// absence for ad-hoc builds) must still match the installed app, so publishers never mix.
 	fn identity(app: &Path) -> Result<(Option<String>, String), String> {
 		let output = Command::new("/usr/bin/codesign")
 			.args(["-d", "--verbose=4"])
