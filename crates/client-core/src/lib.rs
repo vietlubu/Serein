@@ -2198,6 +2198,26 @@ impl State {
 	pub fn prepare_text_send_to(&mut self, channel: Id, content: &str) -> Option<Command> {
 		self.prepare_message_content(channel, &[], None, true, Some(content), None)
 	}
+	/// Queue a thread composer draft without consuming the parent conversation's draft or reply.
+	pub fn prepare_thread_send(
+		&mut self,
+		channel: Id,
+		content: &str,
+		filenames: &[&str],
+		reply: Option<Reply>,
+	) -> Option<Command> {
+		if self.thread_pane().is_none_or(|pane| pane.thread != channel)
+			|| reply.is_some_and(|reply| {
+				self.message(reply.target()).is_none_or(|message| {
+					message.channel != channel
+						|| message.ephemeral
+						|| !self.accepts_reply_source(message)
+				})
+			}) {
+			return None;
+		}
+		self.prepare_message_content(channel, filenames, None, true, Some(content), reply)
+	}
 	/// Queue an explicit reply without consuming the composer draft or its reply target.
 	pub fn prepare_reply_send(
 		&mut self,
@@ -2250,7 +2270,7 @@ impl State {
 		explicit_content: Option<&str>,
 		explicit_reply: Option<Reply>,
 	) -> Option<Command> {
-		if !self.can_send_to(channel) || (!filenames.is_empty() && !self.can_attach(channel)) {
+		if !self.can_send_to(channel) || (!filenames.is_empty() && !self.can_attach_to(channel)) {
 			self.status = "Sending is unavailable with the current connection or permissions";
 			return None;
 		}
