@@ -447,8 +447,8 @@ and atomically replace the outer image after shutdown. An immediate launch failu
 restores the previous image; the two-second check is not an application-health test.
 macOS checks strict code-signature validity and that the update's bundle identifier and
 TeamIdentifier match the installed app. This fork's nightly workflow signs with the owner's Apple
-Development identity (secrets `MACOS_CERTIFICATE_BASE64`, `MACOS_CERTIFICATE_PASSWORD`,
-`MACOS_SIGNING_IDENTITY`) without notarization, so Gatekeeper is not consulted and macOS relies on
+Development identity (secrets `MACOS_CERTIFICATE_BASE64` and `MACOS_CERTIFICATE_PASSWORD`)
+without notarization, so Gatekeeper is not consulted and macOS relies on
 the same HTTPS/checksum trust boundary as Windows. Because the identity is stable, keychain,
 microphone and screen-recording grants survive updates; an ad-hoc install rejects a signed update
 (and vice versa), so moving between them needs one manual reinstall. Windows currently relies on the repository's
