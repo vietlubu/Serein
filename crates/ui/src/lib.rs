@@ -7947,7 +7947,8 @@ impl MessagingUi {
 					tab,
 					client_core::inbox::Tab::Bookmarks | client_core::inbox::Tab::Reminders
 				)
-			}) && let Some(command) = state.open_inbox(tab)
+			})
+			&& let Some(command) = state.open_inbox(tab)
 		{
 			commands.push(command);
 		}
@@ -8044,7 +8045,8 @@ impl MessagingUi {
 			.channel_menu
 			.posts
 			.full_view_requested
-			.take()) && let Some(command) = state.select(thread)
+			.take())
+			&& let Some(command) = state.select(thread)
 		{
 			commands.push(command);
 		}
