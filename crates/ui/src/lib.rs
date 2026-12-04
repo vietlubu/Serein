@@ -3984,8 +3984,17 @@ impl MessagingUi {
 								)
 							})
 							.inner;
+						self.archives.anchor = Some(archive.rect);
 						if archive.clicked() {
-							self.archive_parent = Some(parent);
+							if state
+								.archives
+								.as_ref()
+								.is_some_and(|view| view.parent == parent)
+							{
+								commands.push(state.clear_archives());
+							} else {
+								self.archive_parent = Some(parent);
+							}
 						}
 					}
 					if channel
@@ -7053,7 +7062,12 @@ impl MessagingUi {
 			} else {
 				self.members_narrow_open
 			};
-		if search_open {
+		let header_above_members = split.is_none()
+			&& !search_open
+			&& !selected_voice
+			&& state.selected.is_some()
+			&& self.dm_call_stage(state).is_none();
+		if search_open || header_above_members {
 			self.channel_header(
 				ui,
 				state,
@@ -7063,6 +7077,8 @@ impl MessagingUi {
 				true,
 				&mut commands,
 			);
+		}
+		if search_open {
 			let width = if wide_members {
 				search::PANE_WIDTH.min(ui.available_width() * 0.45)
 			} else {
@@ -7156,15 +7172,17 @@ impl MessagingUi {
 			self.dm_profile_link = None;
 		}
 		if let Some(recipient) = &dm_recipient {
-			self.channel_header(
-				ui,
-				state,
-				selected_voice,
-				show_members,
-				wide_members,
-				true,
-				&mut commands,
-			);
+			if !header_above_members {
+				self.channel_header(
+					ui,
+					state,
+					selected_voice,
+					show_members,
+					wide_members,
+					true,
+					&mut commands,
+				);
+			}
 			self.dm_profile_panel(ui, &ctx, state, &mut commands, recipient, background.chat);
 			if state.members.is_some() {
 				commands.push(state.close_members());
@@ -7322,7 +7340,7 @@ impl MessagingUi {
 				let header_in_call = !search_open && self.dm_call_stage(state).is_some();
 				if let Some(pair) = split {
 					self.split_parent_header(ui, state, pair, &mut commands);
-				} else if !search_open && !header_in_call && dm_recipient.is_none() {
+				} else if !search_open && !header_above_members && !header_in_call && dm_recipient.is_none() {
 					self.channel_header(
 						ui,
 						state,
@@ -8714,6 +8732,35 @@ mod composer_tests {
 			}),
 		];
 		assert!(real.iter().all(ime_updates_text));
+	}
+
+	#[test]
+	fn member_sidebar_does_not_move_the_header_controls() {
+		let ctx = egui::Context::default();
+		let mut state = test_support::demo_state();
+		let mut view = MessagingUi::default();
+		let mut positions = Vec::new();
+		for visible in [true, false, true] {
+			view.reading_preferences.show_members = visible;
+			for _ in 0..3 {
+				let output = ctx.run_ui(
+					egui::RawInput {
+						screen_rect: Some(egui::Rect::from_min_size(
+							egui::Pos2::ZERO,
+							egui::vec2(1120.0, 760.0),
+						)),
+						..Default::default()
+					},
+					|ui| {
+						view.show(ui, &mut state);
+					},
+				);
+				output.drop_without_applying_deltas();
+			}
+			positions.push(view.archives.anchor.expect("thread toolbar control"));
+		}
+		assert_eq!(positions[0], positions[1]);
+		assert_eq!(positions[1], positions[2]);
 	}
 
 	#[test]
