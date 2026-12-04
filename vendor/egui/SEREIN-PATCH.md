@@ -248,7 +248,7 @@ Layout, shaping and atlas budgeting are unchanged.
 
 ## Serein patch: rubber-band spring ends at the edge
 
-Patch 0031: `ScrollArea` remembers whether last frame's step left the offset springing back
+Patch 0032: `ScrollArea` remembers whether last frame's step left the offset springing back
 past the edge (`State::springing`). If the content grows or the app sets
 `vertical_scroll_offset` before the spring arrives, the offset is back within bounds; the
 spring's velocity is then dropped instead of coasting as a fling. Serein's timeline sets the

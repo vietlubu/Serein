@@ -7262,6 +7262,9 @@ impl eframe::App for Desktop {
 		let can_attach = upload_channel.is_some_and(|channel| {
 			self.state.can_attach_to(channel) || self.state.can_attach_post(channel)
 		});
+		self.uploads.anonymise_names = self
+			.messaging
+			.interface_tweak_on(::extensions::InterfaceTweak::AnonymousUploadNames);
 		if let Some(paste) = &self.clipboard
 			&& let Some(result) = paste.poll()
 		{
@@ -7273,7 +7276,8 @@ impl eframe::App for Desktop {
 				match result {
 					Ok(clipboard::Content::Text(text))
 						if upload_allowed
-							&& can_attach && upload_channel == Some(paste.channel)
+							&& can_attach
+							&& upload_channel == Some(paste.channel)
 							&& {
 								let draft = self
 									.messaging
@@ -7285,7 +7289,8 @@ impl eframe::App for Desktop {
 									})
 									.unwrap_or_default();
 								model::message_options::content(draft).0.chars().count()
-									+ text.chars().count() > self.state.content_limit()
+									+ text.chars().count()
+									> self.state.content_limit()
 							} =>
 					{
 						// Text that cannot fit one message is attached as `message.txt`, like Discord.
@@ -7307,7 +7312,8 @@ impl eframe::App for Desktop {
 					}
 					Ok(clipboard::Content::File(source))
 						if upload_allowed
-							&& can_attach && upload_channel == Some(paste.channel) =>
+							&& can_attach
+							&& upload_channel == Some(paste.channel) =>
 					{
 						if let Err(error) = self.uploads.select_pasted(
 							paste.generation,
@@ -7331,9 +7337,6 @@ impl eframe::App for Desktop {
 		if !can_attach {
 			self.uploads.cancel();
 		}
-		self.uploads.anonymise_names = self
-			.messaging
-			.interface_tweak_on(::extensions::InterfaceTweak::AnonymousUploadNames);
 		self.uploads.poll(
 			self.state.generation,
 			upload_channel,

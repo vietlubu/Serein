@@ -261,7 +261,7 @@ archives-active-threads = AKTYWNE WĄTKI
 # Context: show
 archives-show-active-threads-come-from-the-session-older-threads-load-25 = Aktywne wątki pochodzą z bieżącej sesji. Starsze wątki wczytują się po 25 naraz. Możesz otworzyć wątek i przeczytać wiadomości bez dołączania.
 # Context: show
-archives-show-archives-active-threads = · aktywne wątki
+archives-show-archives-active-threads = aktywnych wątków
 # Context: show
 archives-show-archives-are-unavailable-while-disconnected-or-without-channel-access = Archiwum jest niedostępne bez połączenia lub bez dostępu do kanału.
 # Context: show
@@ -1957,7 +1957,7 @@ post-menu-context-follow-this-post-to-change-its-notifications = Zacznij obserwo
 # Context: context
 post-menu-context-follow-this-thread-to-change-its-notifications = Zacznij obserwować wątek, aby zmienić jego powiadomienia.
 # Context: context
-post-menu-context-follow-thread = Obserwuj wątek
+post-menu-context-follow-thread = Dołącz do wątku
 # Context: context
 post-menu-context-loading = Wczytywanie
 # Context: context
@@ -1989,7 +1989,7 @@ post-menu-context-settings = ustawienia
 # Context: context
 post-menu-context-unfollow-post = Przestań obserwować post
 # Context: context
-post-menu-context-unfollow-thread = Przestań obserwować wątek
+post-menu-context-unfollow-thread = Opuść wątek
 # Context: context
 post-menu-context-unlock-post = Odblokuj post
 # Context: context
@@ -5168,7 +5168,7 @@ search-date-weekday =
         [5] Pt
         *[6] So
     }
-timeline-message-actions-translate = Przetłumacz (otwiera przeglądarkę)
+timeline-message-actions-translate = Przetłumacz
 video-show-player-mute = Wycisz
 video-show-player-unmute = Wyłącz wyciszenie
 voice-connection-title = Połączenie
@@ -5412,3 +5412,116 @@ timeline-folded-messages-hide =
         [one] Ukryj wiadomość
        *[other] Ukryj wiadomości
     }
+
+attachments-preview-button-hover = Wyświetl tutaj tekst pliku bez zapisywania
+attachments-preview-button-preview = Podgląd
+composer-format-bold = Pogrubienie
+composer-format-code = Kod
+composer-format-code-block = Blok kodu
+composer-format-italic = Kursywa
+composer-format-quote = Cytat
+composer-format-spoiler = Spoiler
+composer-format-strike = Przekreślenie
+composer-format-underline = Podkreślenie
+embeds-remove-cancel = Anuluj
+embeds-remove-confirm = Usuń wszystkie podglądy
+embeds-remove-confirm-body = Usuwa wszystkim podglądy linków z tej wiadomości. Przytrzymaj Shift podczas klikania ✕, aby pominąć potwierdzenie.
+embeds-remove-confirm-title = Usunąć wszystkie podglądy?
+embeds-remove-embeds = Usuń wszystkie podglądy
+embeds-remove-unavailable = Nie można usunąć podglądów z tej wiadomości.
+inbox = Skrzynka odbiorcza
+inbox-close = Zamknij skrzynkę odbiorczą
+inbox-complete-reminder = Oznacz jako ukończone
+inbox-edit-reminder = Edytuj przypomnienie
+inbox-empty-bookmarks-detail = Kliknij wiadomość prawym przyciskiem i wybierz Dodaj do zakładek.
+inbox-empty-bookmarks-title = Brak zakładek
+inbox-empty-mentions-detail = Tutaj znajdziesz wzmianki z ostatnich 7 dni.
+inbox-empty-mentions-title = Brak ostatnich wzmianek
+inbox-empty-reminders-detail = Kliknij wiadomość prawym przyciskiem i wybierz Utwórz przypomnienie.
+inbox-empty-reminders-title = Brak przypomnień
+inbox-empty-unread-detail = Tutaj znajdziesz nieprzeczytane rozmowy.
+inbox-empty-unread-title = Wszystko nadrobione
+inbox-loading = Ładowanie skrzynki odbiorczej
+inbox-mark-read = Oznacz jako przeczytane
+inbox-older-bookmarks = Starsze zakładki
+inbox-older-mentions = Starsze wzmianki
+inbox-reload = Odśwież skrzynkę odbiorczą
+inbox-remind-1-hour = Za 1 godzinę
+inbox-remind-20-minutes = Za 20 minut
+inbox-remind-3-hours = Za 3 godziny
+inbox-remind-custom = Własny termin…
+inbox-remind-next-week = W przyszłym tygodniu o 9:00
+inbox-remind-tomorrow = Jutro o 9:00
+inbox-reminder-due = Zaplanowano na { $time }
+inbox-reminder-invalid = Użyj formatu YYYY-MM-DD HH:MM.
+inbox-reminder-overdue = Po terminie · { $time }
+inbox-reminder-past = Wybierz termin w przyszłości.
+inbox-reminder-save = Zapisz przypomnienie
+inbox-reminder-time = Data i godzina (YYYY-MM-DD HH:MM)
+inbox-reminder-title = Przypomnij mi
+inbox-remove-bookmark = Usuń z zakładek
+inbox-retry = Spróbuj ponownie
+inbox-tab-bookmarks = Zakładki
+inbox-tab-mentions = Wzmianki
+inbox-tab-reminders = Przypomnienia
+inbox-tab-unread = Nieprzeczytane
+inbox-unavailable = Skrzynka odbiorcza jest niedostępna bez połączenia.
+inbox-unknown-conversation = Nieznana rozmowa
+inbox-unread-loading = Ładowanie nieprzeczytanych wiadomości
+inbox-unread-none-loaded = Brak nieprzeczytanych wiadomości do wyświetlenia.
+notification-settings-unsent-draft-reminder = Przypominaj o niewysłanych wiadomościach
+notification-settings-unsent-draft-reminder-description = Wyświetla powiadomienie na pulpicie, gdy po opuszczeniu rozmowy wiadomość pozostaje niewysłana przez ten czas. Kliknij powiadomienie, aby wrócić do rozmowy.
+notification-settings-unsent-draft-reminder-off = Wył.
+post-menu-context-open-in-full-view = Otwórz w pełnym widoku
+post-menu-context-pins = Przypięte wiadomości
+post-menu-context-search = Szukaj
+post-menu-settings-hide-after-hint = Wątki znikają z listy kanałów po określonym czasie braku aktywności.
+post-menu-settings-post-name = Nazwa posta
+post-menu-settings-slowmode-hint = Użytkownicy mogą wysłać jedną wiadomość w tym przedziale czasu, chyba że mają uprawnienie do ominięcia trybu powolnego.
+post-menu-settings-spoiler-channel = Kanał ze spoilerami
+post-menu-settings-spoiler-channel-detail = Oznacz kanał jako zawierający spoilery. Zwroty akcji i inne drażliwe tematy pozostaną ukryte, dopóki użytkownicy sami ich nie wyświetlą.
+post-menu-settings-thread-name = Nazwa wątku
+settings-instant-mobile-push = Natychmiastowe powiadomienia na telefon
+settings-instant-mobile-push-description = Discord opóźnia powiadomienia na telefon, gdy komputer wygląda na aktywny. Oznaczaj tę sesję jako nieaktywną przez cały czas, także podczas rozmów głosowych, aby od razu otrzymywać powiadomienia. Inni zobaczą status Bezczynny.
+slowmode-immune = Tryb powolny Cię nie obowiązuje
+text-preview-viewer-diagram-failed = Nie udało się wyświetlić diagramu
+text-preview-viewer-image = obraz
+text-preview-viewer-loading = Ładowanie podglądu…
+text-preview-viewer-rendered = Sformatowany
+text-preview-viewer-source = Źródło
+text-preview-viewer-truncated = Sformatowany jest tylko początek dokumentu. Przełącz na Źródło, aby przeczytać całość.
+thread-pane-close = Zamknij
+thread-pane-empty = W tym wątku nie ma jeszcze wiadomości.
+thread-pane-failed = Nie udało się wczytać tego wątku.
+thread-pane-loading = Ładowanie wątku…
+thread-pane-message-hint = Napisz w „{ $thread }”
+thread-pane-not-sent = Nie wysłano. Otwórz wątek, by spróbować ponownie.
+thread-pane-started-by = Rozpoczęto przez { $name }
+timeline-message-actions-bookmark-message = Dodaj do zakładek
+timeline-message-actions-create-reminder = Utwórz przypomnienie
+timeline-message-actions-show-original = Pokaż oryginał
+timeline-message-translated = (przetłumaczono)
+timeline-message-translating = Tłumaczenie…
+translation-endpoint-label = Punkt końcowy
+translation-engine-google = Tłumacz Google
+translation-engine-google-description = Bezpłatny, nieoficjalny punkt końcowy. Nie wymaga klucza i może ograniczać liczbę żądań.
+translation-engine-openai = API zgodne z OpenAI
+translation-error-endpoint = Tłumaczenie nie powiodło się. Punkt końcowy musi używać HTTPS lub HTTP na localhost.
+translation-error-missing-key = Tłumaczenie nie powiodło się. Najpierw zapisz klucz API w ustawieniach.
+translation-error-network = Tłumaczenie nie powiodło się. Nie można połączyć się z usługą.
+translation-error-rate-limited = Tłumaczenie nie powiodło się. Usługa ogranicza liczbę żądań. Spróbuj ponownie później.
+translation-error-response = Tłumaczenie nie powiodło się. Usługa zwróciła nieoczekiwaną odpowiedź.
+translation-error-too-long = Tłumaczenie nie powiodło się. Wiadomość jest za długa.
+translation-error-unauthorized = Tłumaczenie nie powiodło się. Klucz API został odrzucony.
+translation-group = Tłumaczenie wiadomości
+translation-key-description = Klucz jest zapisywany tylko w systemowym magazynie poświadczeń.
+translation-key-failed = Systemowy magazyn poświadczeń jest niedostępny.
+translation-key-label = Klucz API
+translation-key-remove = Usuń klucz
+translation-key-removed = Usunięto klucz API.
+translation-key-save = Zapisz klucz
+translation-key-saved = Zapisano klucz API.
+translation-language-description = Ikona globusa przy wiadomości wysyła do wybranej usługi tylko tekst tej wiadomości.
+translation-language-follow = Język aplikacji Serein
+translation-language-label = Tłumacz na
+translation-model-label = Model
