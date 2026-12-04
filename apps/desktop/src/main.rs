@@ -1574,10 +1574,9 @@ fn recovery_draft(state: &State, channel: model::Id) -> String {
 /// latest page, so that window is reloading while the upload is dispatched.
 fn attachment_send_allowed(state: &State, channel: model::Id) -> bool {
 	!state.demo
-		&& state.can_attach(channel)
+		&& state.can_attach_to(channel)
 		&& state.auth == AuthState::Authenticated
 		&& state.gateway_connected
-		&& state.selected == Some(channel)
 }
 fn confirmed_recovery_channel(state: &State, event: &Event) -> Option<model::Id> {
 	let (message, nonce) = match event {
@@ -7482,30 +7481,52 @@ impl eframe::App for Desktop {
 		let upload_allowed = self.state.user.is_some()
 			&& self.state.gateway_connected
 			&& self.state.freshness != model::Freshness::Unavailable;
-		// A forum container carries its own attachment permission for a post's first message.
-		let can_attach = self.state.selected.is_some_and(|channel| {
-			self.state.can_attach(channel) || self.state.can_attach_post(channel)
+		let drop_at = (!dropped.is_empty())
+			.then(|| ctx.input(|input| input.pointer.hover_pos()))
+			.flatten();
+		let target = self.messaging.attachment_target(&self.state, drop_at);
+		let upload_channel = self
+			.uploads
+			.channel(self.state.generation)
+			.filter(|channel| self.uploads.busy() && self.state.showing(*channel))
+			.or(target);
+		let state = &self.state;
+		self.uploads.follow_conversation(
+			state.generation,
+			upload_channel,
+			state.user.is_some() && state.gateway_connected,
+			|channel| state.can_view(channel),
+		);
+		self.messaging.attachment_channel = upload_channel;
+		self.messaging.parked_attachment_channels = self.uploads.parked_channels();
+		let can_attach = upload_channel.is_some_and(|channel| {
+			self.state.can_attach_to(channel) || self.state.can_attach_post(channel)
 		});
 		if let Some(paste) = &self.clipboard
 			&& let Some(result) = paste.poll()
 		{
 			if paste.generation == self.state.generation
-				&& Some(paste.channel) == self.state.selected
+				&& self.state.showing(paste.channel)
 				&& self.state.user.is_some()
-				&& !self.messaging.has_edit_in(self.state.selected)
+				&& !self.messaging.has_edit_in(Some(paste.channel))
 			{
 				match result {
 					Ok(clipboard::Content::Text(text))
-						if upload_allowed && can_attach && {
-							let draft = self
-								.state
-								.drafts
-								.get(&paste.channel)
-								.map_or("", String::as_str);
-							model::message_options::content(draft).0.chars().count()
-								+ text.chars().count()
-								> self.state.content_limit()
-						} =>
+						if upload_allowed
+							&& can_attach && upload_channel == Some(paste.channel)
+							&& {
+								let draft = self
+									.messaging
+									.peek_draft()
+									.filter(|(thread, _)| *thread == paste.channel)
+									.map(|(_, draft)| draft)
+									.or_else(|| {
+										self.state.drafts.get(&paste.channel).map(String::as_str)
+									})
+									.unwrap_or_default();
+								model::message_options::content(draft).0.chars().count()
+									+ text.chars().count() > self.state.content_limit()
+							} =>
 					{
 						// Text that cannot fit one message is attached as `message.txt`, like Discord.
 						if let Err(error) =
@@ -7524,7 +7545,10 @@ impl eframe::App for Desktop {
 					Ok(clipboard::Content::Text(text)) => {
 						self.messaging.pasted_text = Some((paste.channel, paste.target, text));
 					}
-					Ok(clipboard::Content::File(source)) if upload_allowed && can_attach => {
+					Ok(clipboard::Content::File(source))
+						if upload_allowed
+							&& can_attach && upload_channel == Some(paste.channel) =>
+					{
 						if let Err(error) = self.uploads.select_pasted(
 							paste.generation,
 							paste.channel,
@@ -7547,19 +7571,12 @@ impl eframe::App for Desktop {
 		if !can_attach {
 			self.uploads.cancel();
 		}
-		let state = &self.state;
-		self.uploads.follow_conversation(
-			state.generation,
-			state.selected,
-			state.user.is_some() && state.gateway_connected,
-			|channel| state.can_view(channel),
-		);
 		self.uploads.anonymise_names = self
 			.messaging
 			.interface_tweak_on(::extensions::InterfaceTweak::AnonymousUploadNames);
 		self.uploads.poll(
 			self.state.generation,
-			self.state.selected,
+			upload_channel,
 			self.state.user.is_some() && self.state.gateway_connected,
 			&ctx,
 		);
@@ -7574,7 +7591,8 @@ impl eframe::App for Desktop {
 		}) {
 			self.uploads.cancel_transfer();
 		}
-		if let Some(command) = self.uploads.image_send(&mut self.state, can_attach)
+		let can_share_image = can_attach && upload_channel == self.state.selected;
+		if let Some(command) = self.uploads.image_send(&mut self.state, can_share_image)
 			&& !self.state.demo
 		{
 			// Explicit artwork Send finishes asynchronously; retain its prepared thumbnails.
@@ -7603,9 +7621,9 @@ impl eframe::App for Desktop {
 				&& can_attach
 				&& self.login.is_none()
 				&& !self.confirming_logout
-				&& !self.messaging.has_edit_in(self.state.selected)
+				&& !self.messaging.has_edit_in(upload_channel)
 				&& !self.downloads.is_active()
-				&& let Some(channel) = self.state.selected
+				&& let Some(channel) = upload_channel.filter(|channel| Some(*channel) == target)
 			{
 				if let Err(error) = self.uploads.start_drop(
 					self.state.generation,
@@ -7624,7 +7642,10 @@ impl eframe::App for Desktop {
 			}
 		}
 		// Offline fixtures may stage a synthetic attachment without any upload selection.
-		if !self.state.demo || self.uploads.selection().is_some() {
+		if !self.state.demo
+			|| self.uploads.selection().is_some()
+			|| !self.messaging.attachment_keys.is_empty()
+		{
 			self.messaging.attachment = self
 				.uploads
 				.selection()
@@ -7862,6 +7883,9 @@ impl eframe::App for Desktop {
 				self.messaging.notification_sound_status = "Could not save device notification settings. Changes apply only until restart.";
 			}
 			let mut commands = self.messaging.show(ui, &mut self.state);
+			if self.messaging.pasted_text.take().is_some() {
+				self.state.status = "Paste cancelled; focus the message and paste again";
+			}
 			interface_size = self.messaging.plugin_interface_size();
 			self.extensions.cancel_stale_message_events(&self.state);
 			self.choose_interaction_files(&ctx);
@@ -7977,22 +8001,10 @@ impl eframe::App for Desktop {
 			{
 				self.notifications.notify();
 			}
-			// Park or restore staged files after navigation without polling workers again.
-			let state = &self.state;
-			self.uploads.follow_conversation(
-				state.generation,
-				state.selected,
-				state.user.is_some() && state.gateway_connected,
-				|channel| state.can_view(channel),
-			);
-			if !self.state.selected.is_some_and(|channel| {
-				self.state.can_attach(channel) || self.state.can_attach_post(channel)
-			}) {
-				self.uploads.cancel();
-			}
 			if let Some(index) = self.messaging.host_attachment_requested.take()
-				&& let Some(channel) = self.state.selected
-				&& self.state.can_send(channel)
+				&& let Some(channel) = self.messaging.attachment_channel
+				&& self.state.showing(channel)
+				&& self.state.can_send_to(channel)
 				&& !self.uploads.busy()
 				&& let Some((filename, bytes)) = self.messaging.attachment_files.get(index).cloned()
 			{
@@ -8019,8 +8031,8 @@ impl eframe::App for Desktop {
 			}) = self.messaging.external_upload.request.take()
 			{
 				let result = if generation != self.state.generation
-					|| self.state.selected != Some(channel)
-					|| !self.state.can_send(channel)
+					|| !self.state.showing(channel)
+					|| !self.state.can_send_to(channel)
 				{
 					Err(model::public_upload::Error::ConversationChanged)
 				} else {
@@ -8081,12 +8093,12 @@ impl eframe::App for Desktop {
 				self.state.status = error;
 			}
 			if let Some(request) = self.messaging.attachment_paste_requested.take()
-				&& let Some(channel) = self.state.selected
+				&& self.state.showing(request.channel)
 			{
 				if self.clipboard.is_none() {
 					self.clipboard = Some(clipboard::Paste::start(
 						self.state.generation,
-						channel,
+						request.channel,
 						request,
 						self.runtime.handle(),
 						&ctx,
@@ -8099,17 +8111,27 @@ impl eframe::App for Desktop {
 				}
 			}
 			if std::mem::take(&mut self.messaging.attach_requested)
-				&& let Some(channel) = self.state.selected
-				&& (self.state.can_attach(channel) || self.state.can_attach_post(channel))
-				&& let Err(error) = self.uploads.start_choose(
-					self.state.generation,
+				&& let Some(channel) = self.messaging.attachment_target(&self.state, None)
+				&& (self.state.can_attach_to(channel) || self.state.can_attach_post(channel))
+			{
+				let state = &self.state;
+				self.uploads.follow_conversation(
+					state.generation,
+					Some(channel),
+					state.gateway_connected,
+					|channel| state.can_view(channel),
+				);
+				if let Err(error) = self.uploads.start_choose(
+					state.generation,
 					channel,
 					self.runtime.handle(),
 					&ctx,
 					self.window.clone(),
 				) {
-				self.state.status = error;
+					self.state.status = error;
+				}
 			}
+
 			if std::mem::take(&mut self.messaging.downloads().dismiss_requested) {
 				self.downloads.dismiss();
 			}

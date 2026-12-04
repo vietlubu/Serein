@@ -502,13 +502,13 @@ impl Creator {
 		ctx: &egui::Context,
 		state: &mut State,
 		avatars: &mut Avatars,
-	) -> Option<Action> {
+	) -> Option<(Id, Action)> {
 		let Self {
 			draft: slot,
 			picker,
 		} = self;
 		let draft = slot.as_mut()?;
-		if state.selected != Some(draft.channel) || state.polls.created != draft.created {
+		if !state.showing(draft.channel) || state.polls.created != draft.created {
 			*slot = None;
 			picker.dismiss(state, &mut Vec::new());
 			return None;
@@ -549,7 +549,8 @@ impl Creator {
 						.inner
 						.clicked()
 					{
-						action = Some(Action::Create(Box::new(draft.poll.clone())));
+						action =
+							Some((draft.channel, Action::Create(Box::new(draft.poll.clone()))));
 						draft.posting = true;
 					}
 					// The checkbox takes the rest of the strip from the left edge and wraps
