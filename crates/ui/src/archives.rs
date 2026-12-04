@@ -4,6 +4,7 @@ use model::archives::Kind;
 #[derive(Default)]
 pub struct ArchivesUi {
 	pub focus: bool,
+	pub anchor: Option<egui::Rect>,
 	/// Parent channel a new thread was requested for from this dialog.
 	pub create_requested: Option<model::Id>,
 	filter: String,
@@ -43,6 +44,7 @@ impl ArchivesUi {
 		)
 		.icon(crate::icons::Icon::Thread)
 		.width(520.0)
+		.anchor(self.anchor)
 		.show_with_toolbar(
 			ctx,
 			|d| {
