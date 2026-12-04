@@ -56,6 +56,7 @@ pub fn backdrop(ctx: &egui::Context) -> Color32 {
 
 /// A modal dialog with the shared header, body and footer chrome.
 pub struct Dialog {
+	anchor: Option<egui::Rect>,
 	id: egui::Id,
 	title: String,
 	subtitle: Option<String>,
@@ -77,6 +78,7 @@ impl Dialog {
 	pub fn new(id: impl std::hash::Hash + std::fmt::Debug, title: impl Into<String>) -> Self {
 		Self {
 			id: egui::Id::unique(id),
+			anchor: None,
 			title: title.into(),
 			subtitle: None,
 			tone: Tone::Neutral,
@@ -84,6 +86,11 @@ impl Dialog {
 			width: 440.0,
 			dismissable: true,
 		}
+	}
+	/// Show this content as a non-modal popout below the supplied toolbar control.
+	pub fn anchor(mut self, anchor: Option<egui::Rect>) -> Self {
+		self.anchor = anchor;
+		self
 	}
 	/// Supporting line under the title. Keep it to one sentence.
 	pub fn subtitle(mut self, subtitle: impl Into<String>) -> Self {
@@ -127,6 +134,7 @@ impl Dialog {
 		T: FnOnce(&mut egui::Ui),
 	{
 		let Self {
+			anchor,
 			id,
 			title,
 			subtitle,
@@ -139,29 +147,54 @@ impl Dialog {
 		let width = width.min(available.x - 32.0).max(200.0);
 		let mut close = false;
 		let mut toolbar = toolbar;
+		let draw = |ui: &mut egui::Ui| {
+			ui.set_width(width);
+			ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+			ui.spacing_mut().item_spacing.y = 8.0;
+			close |= if let Some(toolbar) = toolbar.take() {
+				toolbar_header(ui, &title, tone, icon, dismissable, toolbar)
+			} else {
+				header(ui, &title, subtitle.as_deref(), tone, icon, dismissable)
+			};
+			let mut body = Body {
+				ui,
+				available_height: anchor.map_or(available.y, |anchor| {
+					(ctx.content_rect().bottom() - anchor.bottom() - 16.0).max(120.0)
+				}),
+				footer_drawn: false,
+			};
+			let inner = add(&mut body);
+			if !body.footer_drawn {
+				body.ui.add_space(PAD);
+			}
+			inner
+		};
+		if let Some(anchor) = anchor {
+			let bounds = ctx.content_rect().shrink(8.0);
+			let x = (anchor.right() - width)
+				.clamp(bounds.left(), (bounds.right() - width).max(bounds.left()));
+			let y = (anchor.bottom() + 8.0).min(bounds.bottom() - 120.0);
+			let response = egui::Area::new(id)
+				.kind(egui::UiKind::Popup)
+				.order(egui::Order::Foreground)
+				.fixed_pos(egui::pos2(x, y))
+				.constrain_to(bounds)
+				.show(ctx, |ui| frame(ctx).show(ui, draw).inner);
+			let outside = ctx.input(|input| {
+				input.pointer.any_pressed()
+					&& input.pointer.interact_pos().is_some_and(|pos| {
+						!response.response.rect.contains(pos) && !anchor.contains(pos)
+					})
+			});
+			return Response {
+				inner: response.inner,
+				close: close || (outside && !egui::Popup::is_any_open(ctx)),
+			};
+		}
 		let modal = egui::Modal::new(id)
 			.backdrop_color(backdrop(ctx))
 			.frame(frame(ctx))
-			.show(ctx, |ui| {
-				ui.set_width(width);
-				ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-				ui.spacing_mut().item_spacing.y = 8.0;
-				close |= if let Some(toolbar) = toolbar.take() {
-					toolbar_header(ui, &title, tone, icon, dismissable, toolbar)
-				} else {
-					header(ui, &title, subtitle.as_deref(), tone, icon, dismissable)
-				};
-				let mut body = Body {
-					ui,
-					available_height: available.y,
-					footer_drawn: false,
-				};
-				let inner = add(&mut body);
-				if !body.footer_drawn {
-					body.ui.add_space(PAD);
-				}
-				inner
-			});
+			.show(ctx, draw);
 		// A centred modal positions itself from the previous pass's size, so the first pass
 		// after opening would paint the dialog off-centre. Re-run instead of showing the jump.
 		let size = modal.response.rect.size();
