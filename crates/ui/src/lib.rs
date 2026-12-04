@@ -179,6 +179,7 @@ impl Default for VoiceGain {
 }
 
 pub struct AttachmentPaste {
+	pub channel: Id,
 	pub target: egui::Id,
 	pub text: Option<String>,
 	pub image: Option<std::sync::Arc<egui::ColorImage>>,
@@ -501,6 +502,12 @@ pub struct MessagingUi {
 	/// The reply target's author, kept while that message leaves the loaded window.
 	reply_author: Option<(Id, String)>,
 	pub attachment: Option<(String, u64)>,
+	/// Conversation whose staged files and previews the desktop supplied for this frame.
+	pub attachment_channel: Option<Id>,
+	pub parked_attachment_channels: Vec<Id>,
+	/// Last composer that asked to stage files, reset when it leaves view.
+	attachment_target: Option<Id>,
+	thread_pane_rect: Option<(Id, egui::Rect)>,
 	pub attachment_files: Vec<(String, u64)>,
 	pub remove_attachment_index: Option<usize>,
 	/// Downscaled pixels per selected file (`None` for non-images), produced off the render thread.
@@ -1119,6 +1126,38 @@ impl MessagingUi {
 			self.attachment_files.clone()
 		}
 	}
+	/// Choose the thread for a drop over its pane, otherwise use the focused composer.
+	pub fn attachment_target(&self, state: &State, drop_at: Option<egui::Pos2>) -> Option<Id> {
+		let pane = self
+			.thread_pane_rect
+			.filter(|(thread, _)| state.showing(*thread));
+		if let Some(pos) = drop_at {
+			return pane
+				.filter(|(_, rect)| rect.contains(pos))
+				.map(|(thread, _)| thread)
+				.or(state.selected);
+		}
+		self.attachment_target
+			.filter(|target| pane.is_some_and(|(thread, _)| *target == thread))
+			.or(state.selected)
+	}
+
+	fn has_staged_files(&self, state: &State, channel: Id) -> bool {
+		self.attachment_channel.or(state.selected) == Some(channel)
+			&& (self.attachment.is_some() || self.attachment_loading != 0)
+	}
+
+	fn can_stage_files(&self, state: &State, channel: Id) -> bool {
+		let here = self.attachment_channel.or(state.selected) == Some(channel);
+		state.can_attach_to(channel)
+			&& !self.attach_busy
+			&& (if here {
+				self.attachment_files.len() + self.attachment_loading < client_core::MAX_ATTACHMENTS
+			} else {
+				!self.upload_busy
+			})
+	}
+
 	fn toggle_attachment_spoiler(&mut self, index: usize, file_count: usize) {
 		self.attachment_spoilers.resize(file_count, false);
 		let spoiler = &mut self.attachment_spoilers[index];
@@ -1159,7 +1198,8 @@ impl MessagingUi {
 	/// Clears a viewer whose conversation or selected file changed, before requesting a decode.
 	pub fn validate_attachment_view(&mut self, state: &State) {
 		let valid = self.attachment_view_open.is_some_and(|index| {
-			self.attachment_view_scope == Some((state.generation, state.selected))
+			self.attachment_view_scope
+				== Some((state.generation, self.attachment_channel.or(state.selected)))
 				&& self
 					.selected_files()
 					.get(index)
@@ -1427,7 +1467,9 @@ impl MessagingUi {
 		target: egui::Id,
 		allowed: bool,
 	) {
-		let pasted_text = self.pasted_text.take();
+		let pasted_text = self
+			.pasted_text
+			.take_if(|(c, id, _)| *c == channel && *id == target);
 		let paste_key_released = ctx.input(|input| {
 			input.events.iter().any(|event| {
 				matches!(
@@ -1452,6 +1494,7 @@ impl MessagingUi {
 			}
 		} else if paste_enabled && self.pasted_text_frame != Some(ctx.cumulative_frame_nr()) {
 			let mut request = AttachmentPaste {
+				channel,
 				target,
 				text: None,
 				image: None,
@@ -3814,11 +3857,20 @@ impl MessagingUi {
 		let Some(channel) = state.selected else {
 			return;
 		};
-		if self.upload_busy || self.image_share_requested.is_some() || !state.can_send(channel) {
+		if self.upload_busy
+			|| self.image_share_requested.is_some()
+			|| !state.can_send(channel)
+			|| self.parked_attachment_channels.contains(&channel)
+		{
 			return;
 		}
 		let draft = state.drafts.get(&channel).map_or("", String::as_str);
-		if self.selected_files().is_empty()
+		let files = if self.has_staged_files(state, channel) {
+			self.selected_files()
+		} else {
+			Vec::new()
+		};
+		if files.is_empty()
 			&& let Some(assets) = model::ImageShare::markdown_only(draft)
 		{
 			if !state.can_attach(channel) {
@@ -3839,8 +3891,7 @@ impl MessagingUi {
 			None
 		};
 		if let Some(command) = state.prepare_send_with_attachments(
-			&self
-				.selected_files()
+			&files
 				.iter()
 				.map(|(name, _)| name.as_str())
 				.collect::<Vec<_>>(),
@@ -3861,7 +3912,9 @@ impl MessagingUi {
 				editor_state.store(ctx, editor);
 			}
 			// Consume this selection once, before desktop dispatch.
-			self.stage_pending_upload(ctx, &command);
+			if !files.is_empty() {
+				self.stage_pending_upload(ctx, &command);
+			}
 			self.timeline.follow_latest(state);
 			commands.push(command);
 		} else if let Some(original) = original_draft {
@@ -4427,12 +4480,14 @@ impl MessagingUi {
 		};
 		let count_before = effective.chars().count();
 		let max_content = state.content_limit();
+		let has_files = self.has_staged_files(state, channel);
 		emoji_picker::set_content_limit(max_content);
 		let new_content_valid =
-			model::message_options::valid(composer_content, max_content, self.attachment.is_some());
+			model::message_options::valid(composer_content, max_content, has_files);
 		// Discord refuses any file over the account's limit, so such a message is never sent.
 		let upload_limit = state.upload_limit();
 		let oversized = !editing_here
+			&& has_files
 			&& self
 				.selected_files()
 				.iter()
@@ -4541,9 +4596,7 @@ impl MessagingUi {
 		);
 		let can_attach = !editing_here
 			&& self.slash_commands.active.is_none()
-			&& state.can_attach(channel)
-			&& !self.attach_busy
-			&& self.attachment_files.len() + self.attachment_loading < 10;
+			&& self.can_stage_files(state, channel);
 		let can_create_poll =
 			!editing_here && self.slash_commands.active.is_none() && state.can_create_poll(channel);
 		let application_command = !editing_here && self.slash_commands.active.is_some();
@@ -4555,9 +4608,10 @@ impl MessagingUi {
 			self.slash_commands.can_submit(state, channel)
 		} else {
 			state.can_send(channel)
-				&& (self.attachment.is_none() || state.can_attach(channel))
+				&& !self.parked_attachment_channels.contains(&channel)
+				&& (!has_files || state.can_attach(channel))
 				&& !self.upload_busy
-				&& !(state.demo && self.attachment.is_some())
+				&& !(state.demo && has_files)
 				&& new_content_valid
 				&& !oversized
 		};
@@ -4578,7 +4632,7 @@ impl MessagingUi {
                     egui::pos2(ui.max_rect().left() - 10.0, cap_top.unwrap_or(ui.max_rect().top() - 6.0)),
                     egui::pos2(ui.max_rect().right() + 10.0, ui.max_rect().top()),
                 );
-                if !editing_here && (self.attachment.is_some() || self.attachment_loading > 0) {
+                if !editing_here && has_files {
                     self.attachment_tray(ui, state, state.can_send(channel), upload_limit);
                 }
                 // Tall drafts stack the actions in bottom-aligned columns so the text keeps the
@@ -4625,48 +4679,7 @@ impl MessagingUi {
                         self.extensions.composer_bar(ui, state, true);
                     }
                     if let Some(attach) = attach {
-                        let direct = can_attach
-                            && self.interface_tweak_on(extensions::InterfaceTweak::DirectUploadButton);
-                        let pointer_upload = direct && attach.clicked_by(egui::PointerButton::Primary);
-                        if pointer_upload {
-                            self.attach_requested = true;
-                        }
-                        let menu = if direct {
-                            egui::Popup::menu(&attach).open_memory(
-                                if pointer_upload {
-                                    Some(egui::SetOpenCommand::Bool(false))
-                                } else if attach.secondary_clicked() || attach.clicked() {
-                                    Some(egui::SetOpenCommand::Bool(true))
-                                } else {
-                                    None
-                                },
-                            )
-                        } else {
-                            egui::Popup::menu(&attach)
-                        };
-                        menu
-                            .id(attach.id.with(("composer-add", state.generation, channel)))
-                            .show(|ui| {
-                                ui.set_min_width(200.0);
-                                ui.spacing_mut().button_padding = egui::vec2(8.0, 6.0);
-                                // Discord-style rows: the glyph follows the row's text colour, so it dims when disabled.
-                                let item = |icon: icons::Icon, key: &str| {
-                                    egui::Button::new((
-                                        egui::Atom::paint(egui::Vec2::splat(18.0), move |ui, args| {
-                                            icons::paint(ui.painter(), icon, args.rect, args.fallback_text_color);
-                                        }),
-                                        crate::i18n::translate(key),
-                                    ))
-                                };
-                                if ui.add_enabled(can_attach, item(icons::Icon::File, "lib-ime-updates-text-attach-files")).clicked() {
-                                    self.attach_requested = true;
-                                    ui.close();
-                                }
-                                if ui.add_enabled(can_create_poll, item(icons::Icon::ChartBar, "lib-ime-updates-text-create-a-poll")).clicked() {
-                                    self.poll_creator.open(state, channel);
-                                    ui.close();
-                                }
-                            });
+                        self.composer_add_menu(&attach, state, channel, can_attach, can_create_poll);
                     }
                     });
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -4953,6 +4966,9 @@ impl MessagingUi {
                             }
                         }
                         let edit = output.response;
+                        if edit.has_focus() && !self.attach_requested {
+                            self.attachment_target = Some(channel);
+                        }
                         if !editing_here && !edit.changed() && !mention_changed
                             && let Some(status) = self.extensions.composer_status(state.generation, channel, draft.as_str())
                         {
@@ -5054,7 +5070,7 @@ impl MessagingUi {
                                 || self.handle_builtin_slash(state, channel, ctx, commands) {
                             } else if oversized {
                                 self.toasts.push(design::Level::Error, oversized_text(upload_limit));
-                            } else if !self.upload_busy && !(state.demo && self.attachment.is_some()) {
+                            } else if !self.upload_busy && !(state.demo && has_files) {
                                 self.submit_composer(state, ctx, commands);
                             }
                             if !application_command { edit.request_focus(); }
@@ -5071,7 +5087,7 @@ impl MessagingUi {
                     if state.freshness != Freshness::Fresh || !state.can_edit(edit_channel, message) { ui.weak(crate::i18n::translate("lib-ime-updates-text-editing-this-message-is-unavailable-your-text-is-kept-until")); }
                 } else if !state.can_send(channel) && !application_command {
                     ui.weak(crate::i18n::translate("lib-ime-updates-text-sending-messages-is-unavailable-in-this-conversation-your-draft-is"));
-                } else if self.attachment.is_some() && !state.can_attach(channel) {
+                } else if has_files && !state.can_attach(channel) {
                     ui.weak(crate::i18n::translate("lib-ime-updates-text-attaching-files-is-unavailable-here-remove-the-attachment-to-send"));
                 }
             });
@@ -5102,6 +5118,68 @@ impl MessagingUi {
 			self.edit_sent = None;
 		}
 	}
+	fn composer_add_menu(
+		&mut self,
+		attach: &egui::Response,
+		state: &State,
+		channel: Id,
+		can_attach: bool,
+		can_create_poll: bool,
+	) {
+		let direct =
+			can_attach && self.interface_tweak_on(extensions::InterfaceTweak::DirectUploadButton);
+		let pointer_upload = direct && attach.clicked_by(egui::PointerButton::Primary);
+		if pointer_upload {
+			self.attachment_target = Some(channel);
+			self.attach_requested = true;
+		}
+		let menu = if direct {
+			egui::Popup::menu(attach).open_memory(if pointer_upload {
+				Some(egui::SetOpenCommand::Bool(false))
+			} else if attach.secondary_clicked() || attach.clicked() {
+				Some(egui::SetOpenCommand::Bool(true))
+			} else {
+				None
+			})
+		} else {
+			egui::Popup::menu(attach)
+		};
+		menu.id(attach.id.with(("composer-add", state.generation, channel)))
+			.show(|ui| {
+				ui.set_min_width(200.0);
+				ui.spacing_mut().button_padding = egui::vec2(8.0, 6.0);
+				let item = |icon: icons::Icon, key: &str| {
+					egui::Button::new((
+						egui::Atom::paint(egui::Vec2::splat(18.0), move |ui, args| {
+							icons::paint(ui.painter(), icon, args.rect, args.fallback_text_color);
+						}),
+						crate::i18n::translate(key),
+					))
+				};
+				if ui
+					.add_enabled(
+						can_attach,
+						item(icons::Icon::File, "lib-ime-updates-text-attach-files"),
+					)
+					.clicked()
+				{
+					self.attachment_target = Some(channel);
+					self.attach_requested = true;
+					ui.close();
+				}
+				if ui
+					.add_enabled(
+						can_create_poll,
+						item(icons::Icon::ChartBar, "lib-ime-updates-text-create-a-poll"),
+					)
+					.clicked()
+				{
+					self.poll_creator.open(state, channel);
+					ui.close();
+				}
+			});
+	}
+
 	/// Selected-file cards above the composer input, in the style of Discord's upload tray.
 	fn attachment_tray(
 		&mut self,
@@ -5155,8 +5233,10 @@ impl MessagingUi {
 											self.attachment_keys.get(index).copied(),
 										));
 										self.attachment_view_open = Some(index);
-										self.attachment_view_scope =
-											Some((state.generation, state.selected));
+										self.attachment_view_scope = Some((
+											state.generation,
+											self.attachment_channel.or(state.selected),
+										));
 									}
 									attachments::PendingAction::ToggleSpoiler => {
 										self.toggle_attachment_spoiler(index, files.len());
@@ -5694,8 +5774,8 @@ impl MessagingUi {
 		commands.extend(state.navigate_after_join());
 		// A chat link to an unloaded thread opens once its bounded channel read admits it.
 		commands.extend(state.resolve_pending_link());
-		if let Some(action) = self.poll_creator.show(ui.ctx(), state, &mut self.avatars)
-			&& let Some(command) = state.prepare_poll(None, action)
+		if let Some((channel, action)) = self.poll_creator.show(ui.ctx(), state, &mut self.avatars)
+			&& let Some(command) = state.prepare_poll_in(channel, None, action)
 		{
 			commands.push(command);
 		}
@@ -6174,8 +6254,8 @@ impl MessagingUi {
 					);
 				});
 		}
+		self.thread_pane_rect = None;
 		if thread_pane_open {
-			let shortcuts_available = self.shortcuts_available(state);
 			let pane_max = self.prepare_thread_pane(ui);
 			let pane = if wide_members {
 				egui::Panel::right("thread-pane")
@@ -6206,23 +6286,14 @@ impl MessagingUi {
 							self.hide_nitro_emojis,
 						);
 					} else {
-						self.thread_pane.show(
-							ui,
-							state,
-							&mut commands,
-							&mut self.avatars,
-							&mut self.profile,
-							&mut self.channel_menu,
-							&mut self.timeline,
-							shortcuts::ShortcutView::new(
-								&self.channel_preferences,
-								shortcuts_available,
-							),
-							self.hide_nitro_emojis,
-							&self.keybinds,
-						);
+						let mut thread_pane = std::mem::take(&mut self.thread_pane);
+						thread_pane.show(ui, state, &mut commands, self);
+						self.thread_pane = thread_pane;
 					}
 				});
+			if !creating && let Some(thread) = state.thread_pane() {
+				self.thread_pane_rect = Some((thread.thread, pane.response.rect));
+			}
 			if let Some(target) = self.thread_pane.deleting.take() {
 				self.deleting = Some(target);
 			}
@@ -6942,8 +7013,12 @@ impl MessagingUi {
 		{
 			commands.push(command);
 		}
-		self.external_upload
-			.show(&ctx, state, &mut self.draft_changes);
+		self.external_upload.show_with_peek(
+			&ctx,
+			state,
+			&mut self.draft_changes,
+			&mut self.thread_pane,
+		);
 		self.search
 			.overlays(&ctx, state, &mut self.avatars, &mut commands);
 		if state.invite_challenge().is_none() {

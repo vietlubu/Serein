@@ -784,8 +784,13 @@ impl State {
 	}
 
 	pub fn can_attach(&self, channel: Id) -> bool {
+		self.selected == Some(channel) && self.can_attach_to(channel)
+	}
+	/// Attachment permission for the selected conversation or its open thread pane.
+	pub fn can_attach_to(&self, channel: Id) -> bool {
 		self.gateway_connected
-			&& self.can_send(channel)
+			&& self.showing(channel)
+			&& self.can_send_to(channel)
 			&& self.permission(channel, p::ATTACH_FILES) == Some(true)
 	}
 	pub fn can_speak(&self, channel: Id) -> bool {

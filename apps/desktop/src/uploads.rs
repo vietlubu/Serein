@@ -936,6 +936,16 @@ impl Uploads {
 	/// the destination's, so a selection only ever returns to the scope it was staged in.
 	/// Work still in flight is cancelled as before. `keep` rejects parked conversations
 	/// that are gone or no longer viewable.
+	pub fn channel(&self, generation: u64) -> Option<Id> {
+		self.scope
+			.filter(|(owner, _)| *owner == generation)
+			.map(|(_, channel)| channel)
+	}
+
+	pub fn parked_channels(&self) -> Vec<Id> {
+		self.parked.iter().map(|parked| parked.scope.1).collect()
+	}
+
 	pub fn follow_conversation(
 		&mut self,
 		generation: u64,

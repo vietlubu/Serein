@@ -374,8 +374,8 @@ thread or DM through the documented `GET /channels/{channel}/messages` route, in
 after 150 s. The answer appears as a private "Only you can see this" row. Nothing is sent to
 Discord or saved, and the row is dropped when you switch channels. Running the command is your
 consent to send that history to your own `omp` and its model provider. Serein finds `omp` on
-`PATH`, `~/.bun/bin`, `~/.local/bin`, `/opt/homebrew/bin` or `/usr/local/bin`. The thread peek
-composer does not run slash commands.
+`PATH`, `~/.bun/bin`, `~/.local/bin`, `/opt/homebrew/bin` or `/usr/local/bin`. Commands
+invoked from the thread pane use the open thread as their conversation.
 
 Application discovery uses the unofficial normal-account
 `GET /guilds/{guild}/application-command-index` route for guild conversations and
