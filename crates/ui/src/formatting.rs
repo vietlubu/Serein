@@ -1,6 +1,9 @@
 //! Markdown formatting for the composer shortcuts and selection toolbar.
 use egui::text::{CCursor, CCursorRange};
 
+pub(crate) const DID_NOT_FIT: &str =
+	"Formatting will not fit. Shorten this message or free draft space.";
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Style {
 	Bold,
@@ -50,6 +53,81 @@ impl Style {
 				.map(|(_, style)| *style)
 		})
 	}
+}
+
+/// Returns whether a consumed shortcut could update the draft within its budget.
+pub(crate) fn shortcut(
+	ctx: &egui::Context,
+	id: egui::Id,
+	bindings: &model::Keybinds,
+	draft: &mut String,
+	remaining: usize,
+	editing: bool,
+) -> Option<bool> {
+	if !ctx.memory(|m| m.has_focus(id)) {
+		return None;
+	}
+	let style = Style::consume(ctx, bindings)?;
+	let mut state = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+	Some(
+		match apply(draft, style, state.cursor.char_range(), remaining, editing) {
+			Some(range) => {
+				state.cursor.set_char_range(Some(range));
+				state.store(ctx, id);
+				true
+			}
+			None => false,
+		},
+	)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn selection(
+	ui: &egui::Ui,
+	draft: &mut String,
+	remaining: usize,
+	editing: bool,
+	layout: &crate::composer_text::Layout,
+	output: &mut egui::text_edit::TextEditOutput,
+	clip: egui::Rect,
+	suppressed: bool,
+) -> Option<bool> {
+	let ctx = ui.ctx();
+	if ctx.any_popup_open() {
+		return None;
+	}
+	keep_editor_focus(&output.response);
+	if suppressed
+		|| !output.response.has_focus()
+		|| !ctx.input(|i| i.focused && !i.pointer.is_decidedly_dragging())
+	{
+		return None;
+	}
+	let range = output.state.cursor.char_range().filter(|r| !r.is_empty())?;
+	let anchor = layout.selection_anchor(output, range, clip)?;
+	let selected = range.as_sorted_char_range();
+	let multiline = draft
+		.chars()
+		.skip(selected.start.0)
+		.take(selected.end.0 - selected.start.0)
+		.any(|c| c == '\n');
+	let style = toolbar(
+		ui,
+		output.response.id,
+		anchor,
+		multiline,
+		crate::design::palette(ui),
+	)?;
+	Some(match apply(draft, style, Some(range), remaining, editing) {
+		Some(range) => {
+			output.state.cursor.set_char_range(Some(range));
+			output.state.clone().store(ctx, output.response.id);
+			output.response.request_focus();
+			ctx.request_repaint();
+			true
+		}
+		None => false,
+	})
 }
 
 fn char_to_byte(text: &str, index: usize) -> usize {

@@ -104,6 +104,16 @@ pub(crate) struct Layout {
 	bidi_gesture: Option<Gesture>,
 }
 
+pub(crate) struct Editor<'a> {
+	pub id: egui::Id,
+	pub scroll_id: egui::Id,
+	pub hint: &'a str,
+	pub char_limit: usize,
+	pub interactive: bool,
+	pub escape: bool,
+	pub ime: bool,
+}
+
 /// A press selects from a char; a double-click selects whole words while the button is held.
 #[derive(Clone)]
 enum Gesture {
@@ -169,7 +179,7 @@ pub(crate) fn has_rtl(text: &str) -> bool {
 }
 
 /// Whether the paragraph holding char `index` of `text` reads right to left.
-pub(crate) fn paragraph_rtl(text: &str, index: usize) -> bool {
+fn paragraph_rtl(text: &str, index: usize) -> bool {
 	let byte = text
 		.char_indices()
 		.nth(index)
@@ -179,6 +189,147 @@ pub(crate) fn paragraph_rtl(text: &str, index: usize) -> bool {
 }
 
 impl Layout {
+	#[allow(clippy::too_many_arguments)]
+	pub(crate) fn edit(
+		&mut self,
+		ui: &mut egui::Ui,
+		draft: &mut String,
+		editor: Editor<'_>,
+		source: crate::mentions::MentionSource<'_>,
+		users: &[User],
+		avatars: &mut Avatars,
+		spelling: Option<&mut crate::spelling::Spelling>,
+	) -> (egui::text_edit::TextEditOutput, egui::Rect) {
+		let ctx = ui.ctx().clone();
+		let Editor {
+			id,
+			scroll_id,
+			hint,
+			char_limit,
+			interactive,
+			escape,
+			ime,
+		} = editor;
+		let crate::mentions::MentionSource { state, channel } = source;
+		let roles = crate::mentions::known_roles(state, channel);
+		let mass_mentions =
+			state.permission(channel, model::permissions::MENTION_EVERYONE) == Some(true);
+		if !ime
+			&& ctx
+				.input(|i| i.key_pressed(egui::Key::Backspace) || i.key_pressed(egui::Key::Delete))
+		{
+			self.galley_games(
+				ui,
+				draft,
+				ui.available_width(),
+				users,
+				roles,
+				&state.channels,
+				&state.game_mentions,
+				mass_mentions,
+				avatars,
+				state.demo,
+			);
+			self.select_deleted_inline(&ctx, id);
+		}
+		// Right-to-left drafts are drawn in visual order, including arrow navigation.
+		let bidi = self.bidi_active(draft);
+		if bidi
+			&& ctx.memory(|m| m.has_focus(id))
+			&& egui::TextEdit::load_state(&ctx, id)
+				.and_then(|s| s.cursor.char_range())
+				.is_some_and(|range| paragraph_rtl(draft, range.primary.index.0))
+		{
+			ctx.input_mut(|input| {
+				for event in &mut input.events {
+					if let egui::Event::Key { key, .. } = event {
+						*key = match *key {
+							egui::Key::ArrowLeft => egui::Key::ArrowRight,
+							egui::Key::ArrowRight => egui::Key::ArrowLeft,
+							other => other,
+						};
+					}
+				}
+			});
+		}
+		let height = ctx.viewport_rect().height() * 0.5;
+		let scrolled = egui::ScrollArea::vertical()
+			.id_salt(scroll_id)
+			.max_height(height)
+			.min_scrolled_height(height)
+			.auto_shrink([false, true])
+			.show(ui, |ui| {
+				let mut layouter = |ui: &egui::Ui, buffer: &dyn egui::TextBuffer, width: f32| {
+					self.galley_games(
+						ui,
+						buffer.as_str(),
+						width,
+						users,
+						roles,
+						&state.channels,
+						&state.game_mentions,
+						mass_mentions,
+						avatars,
+						state.demo,
+					)
+				};
+				// A pre-laid hint stays on one line even in a narrow panel.
+				let hint = if draft.is_empty() {
+					let mut job = LayoutJob::simple_singleline(
+						hint.to_owned(),
+						egui::TextStyle::Body.resolve(ui.style()),
+						ui.visuals().weak_text_color(),
+					);
+					job.wrap = egui::text::TextWrapping::truncate_at_width(ui.available_width());
+					egui::WidgetText::from(ui.painter().layout_job(job))
+				} else {
+					egui::WidgetText::default()
+				};
+				let selection_slot = ui.painter().add(egui::Shape::Noop);
+				let mut output = ui
+					.scope(|ui| {
+						if bidi {
+							let visuals = ui.visuals_mut();
+							visuals.text_cursor.stroke.color = Color32::TRANSPARENT;
+							visuals.selection.bg_fill = Color32::TRANSPARENT;
+						}
+						egui::TextEdit::multiline(draft)
+							.interactive(interactive)
+							.layouter(&mut layouter)
+							.id(id)
+							.event_filter(egui::EventFilter {
+								horizontal_arrows: true,
+								vertical_arrows: true,
+								escape,
+								..Default::default()
+							})
+							.char_limit(char_limit)
+							.desired_rows(1)
+							.desired_width(f32::INFINITY)
+							.min_size(egui::vec2(0.0, ui.spacing().interact_size.y))
+							.align(egui::Align2::LEFT_CENTER)
+							.frame(egui::Frame::NONE)
+							.hint_text(hint)
+							.show(ui)
+					})
+					.inner;
+				self.bidi_pointer(&mut output, &ctx);
+				self.paint(ui, &output, avatars);
+				if bidi {
+					self.paint_bidi(ui, &output, selection_slot);
+				} else if let Some(spelling) = spelling {
+					spelling.paint(ui, &output, draft);
+					spelling.track_pointer(&ctx, id, &output, draft);
+				}
+				output
+			});
+		let mut output = scrolled.inner;
+		if !ime {
+			self.snap_cursor(&mut output, &ctx);
+		}
+		(output, scrolled.inner_rect.intersect(ui.clip_rect()))
+	}
+
 	#[cfg(any(test, debug_assertions))]
 	#[allow(clippy::too_many_arguments)]
 	pub fn galley(
