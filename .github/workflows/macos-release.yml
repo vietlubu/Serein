@@ -25,10 +25,37 @@ jobs:
           VERSION="1.0.0-nightly.$(TZ=Asia/Ho_Chi_Minh date +%Y%m%d).$GITHUB_RUN_NUMBER"
           python3 .github/release/version.py "$VERSION"
           echo "TAG=v$VERSION" >> "$GITHUB_ENV"
+      # Sign with the owner's Apple Development identity, the same one used for local builds, so
+      # keychain/TCC grants and the updater's TeamIdentifier check survive every nightly. The key
+      # only exists in this ephemeral runner's temporary keychain.
+      - name: Import signing identity
+        env:
+          MACOS_CERTIFICATE_BASE64: ${{ secrets.MACOS_CERTIFICATE_BASE64 }}
+          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
+        run: |
+          : "${MACOS_CERTIFICATE_BASE64:?}" "${MACOS_CERTIFICATE_PASSWORD:?}" "${MACOS_SIGNING_IDENTITY:?}"
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password=$(openssl rand -hex 32)
+          echo "::add-mask::$password"
+          printf '%s' "$MACOS_CERTIFICATE_BASE64" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          curl -fsSL -o "$RUNNER_TEMP/wwdr.cer" https://www.apple.com/certificateauthority/AppleWWDRCAG3.cer
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 7200 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/wwdr.cer" -k "$keychain"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" \
+            -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign >/dev/null
+          rm "$RUNNER_TEMP/certificate.p12"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
+          security find-identity -v -p codesigning "$keychain" | grep -qF "\"$MACOS_SIGNING_IDENTITY\"" \
+            || { echo 'MACOS_SIGNING_IDENTITY is not a valid identity in the imported .p12' >&2; exit 1; }
+          echo "SEREIN_SIGNING_IDENTITY=$MACOS_SIGNING_IDENTITY" >> "$GITHUB_ENV"
       - name: Package app
         run: cargo xtask package
       # Asset names must match updater.rs `asset_name` and `SHA256SUMS.txt`.
-      # Ad-hoc signed: the first manual install needs `xattr -dr com.apple.quarantine Serein.app`.
+      # Not notarized: the first manual install needs `xattr -dr com.apple.quarantine Serein.app`.
       - name: Archive app and checksums
         run: |
           mkdir release-assets
