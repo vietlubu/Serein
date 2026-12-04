@@ -28,12 +28,16 @@ pub(super) fn overlay(
 	channel: Id,
 	now: Instant,
 ) -> f32 {
-	if state.slowmode(channel).is_none() || !state.can_compose(channel) {
+	if state.channel(channel).is_none_or(|c| c.slowmode == 0) || !state.can_compose(channel) {
 		return 0.0;
 	}
 	let colors = crate::design::palette(ui);
 	let remaining = state.slowmode_remaining(channel, now);
-	let notice = crate::i18n::translate("slowmode-enabled");
+	let notice = if state.slowmode(channel).is_none() {
+		crate::i18n::translate("slowmode-immune")
+	} else {
+		crate::i18n::translate("slowmode-enabled")
+	};
 	let text = remaining.map_or_else(|| notice.clone(), countdown);
 	let galley = ui.painter().layout_no_wrap(
 		text.clone(),

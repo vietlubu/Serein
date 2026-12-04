@@ -7,9 +7,9 @@ use model::{Id, Message};
 pub struct Starter {
 	/// Loaded starter message, keyed by the thread it introduces.
 	pub loaded: Option<(Id, Message)>,
-	pending: Option<(Id, u64)>,
+	pending: Option<(Id, Id, u64)>,
 	/// The last thread whose starter could not be loaded; never retried automatically.
-	failed: Option<Id>,
+	failed: Option<(Id, Id)>,
 	sequence: u64,
 }
 
@@ -39,23 +39,33 @@ impl State {
 	/// Requests the selected thread's starter once; call each frame like other lazy reads.
 	pub fn request_thread_starter(&mut self) -> Option<Command> {
 		let (parent, thread) = self.thread_starter_target()?;
+		if self.history_pending {
+			return None;
+		}
+		let message = self
+			.timeline
+			.iter()
+			.find(|message| message.kind == 21)
+			.and_then(|message| message.reply_to)
+			.unwrap_or(thread);
 		if (!self.demo && (self.auth != AuthState::Authenticated || !self.gateway_connected))
-			|| self.thread_starter.failed == Some(thread)
+			|| self.thread_starter.failed == Some((thread, message))
 			|| self.thread_starter.pending.is_some()
 			|| self
 				.thread_starter
 				.loaded
 				.as_ref()
-				.is_some_and(|(id, _)| *id == thread)
+				.is_some_and(|(id, loaded)| *id == thread && loaded.id == message)
 		{
 			return None;
 		}
 		self.thread_starter.sequence = self.thread_starter.sequence.wrapping_add(1);
 		let request = self.thread_starter.sequence;
-		self.thread_starter.pending = Some((thread, request));
+		self.thread_starter.pending = Some((thread, message, request));
 		Some(Command::ThreadStarter {
 			thread,
 			parent,
+			message,
 			request,
 		})
 	}
@@ -65,13 +75,16 @@ impl State {
 		request: u64,
 		result: Result<Message, Failure>,
 	) {
-		if self.thread_starter.pending != Some((thread, request)) {
+		let Some((pending_thread, starter, pending_request)) = self.thread_starter.pending else {
+			return;
+		};
+		if (pending_thread, pending_request) != (thread, request) {
 			return;
 		}
 		self.thread_starter.pending = None;
 		match result {
 			Ok(message)
-				if message.id == thread
+				if message.id == starter
 					&& self
 						.channel(thread)
 						.is_some_and(|c| c.parent_id == Some(message.channel))
@@ -83,7 +96,7 @@ impl State {
 			Err(failure) if failure.ends_session() && failure != Failure::Capacity => {
 				self.fail(failure);
 			}
-			_ => self.thread_starter.failed = Some(thread),
+			_ => self.thread_starter.failed = Some((thread, starter)),
 		}
 	}
 	/// Forget everything about starters; navigation or session changes make them stale.
