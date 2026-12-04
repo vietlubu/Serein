@@ -7,9 +7,9 @@ use model::{Id, Message, MessagePatch};
 pub struct Starter {
 	/// Loaded starter message, keyed by the thread it introduces.
 	pub loaded: Option<(Id, Message)>,
-	pending: Option<(Id, u64)>,
+	pending: Option<(Id, Id, u64)>,
 	/// The last thread whose starter could not be loaded; never retried automatically.
-	failed: Option<Id>,
+	failed: Option<(Id, Id)>,
 	/// A vote already restarted a fetch on this visit; a busy poll must not do so forever.
 	revoted: bool,
 	sequence: u64,
@@ -38,26 +38,39 @@ impl State {
 			.filter(|(id, _)| *id == thread)
 			.map(|(_, message)| message)
 	}
+	/// The message a thread's loaded marker row points at; without one the two share the ID.
+	fn thread_starter_id(&self, thread: Id) -> Id {
+		self.timeline
+			.iter()
+			.find(|message| message.kind == 21)
+			.and_then(|message| message.reply_to)
+			.unwrap_or(thread)
+	}
 	/// Requests the selected thread's starter once; call each frame like other lazy reads.
 	pub fn request_thread_starter(&mut self) -> Option<Command> {
 		let (parent, thread) = self.thread_starter_target()?;
+		if self.history_pending {
+			return None;
+		}
+		let message = self.thread_starter_id(thread);
 		if (!self.demo && (self.auth != AuthState::Authenticated || !self.gateway_connected))
-			|| self.thread_starter.failed == Some(thread)
+			|| self.thread_starter.failed == Some((thread, message))
 			|| self.thread_starter.pending.is_some()
 			|| self
 				.thread_starter
 				.loaded
 				.as_ref()
-				.is_some_and(|(id, _)| *id == thread)
+				.is_some_and(|(id, loaded)| *id == thread && loaded.id == message)
 		{
 			return None;
 		}
 		self.thread_starter.sequence = self.thread_starter.sequence.wrapping_add(1);
 		let request = self.thread_starter.sequence;
-		self.thread_starter.pending = Some((thread, request));
+		self.thread_starter.pending = Some((thread, message, request));
 		Some(Command::ThreadStarter {
 			thread,
 			parent,
+			message,
 			request,
 		})
 	}
@@ -67,13 +80,16 @@ impl State {
 		request: u64,
 		result: Result<Message, Failure>,
 	) {
-		if self.thread_starter.pending != Some((thread, request)) {
+		let Some((pending_thread, starter, pending_request)) = self.thread_starter.pending else {
+			return;
+		};
+		if (pending_thread, pending_request) != (thread, request) {
 			return;
 		}
 		self.thread_starter.pending = None;
 		match result {
 			Ok(message)
-				if message.id == thread
+				if message.id == starter
 					&& self
 						.channel(thread)
 						.is_some_and(|c| c.parent_id == Some(message.channel))
@@ -85,7 +101,7 @@ impl State {
 			Err(failure) if failure.ends_session() && failure != Failure::Capacity => {
 				self.fail(failure);
 			}
-			_ => self.thread_starter.failed = Some(thread),
+			_ => self.thread_starter.failed = Some((thread, starter)),
 		}
 	}
 	/// Keeps the copy in step with its message. That lives in the parent channel, so no open
@@ -102,23 +118,23 @@ impl State {
 			_ => {}
 		}
 	}
-	/// Whether `id` in `channel` started the open thread; the two share the ID. Only the open
-	/// thread has starter state.
-	fn starts_open_thread(&self, channel: Id, id: Id) -> bool {
-		self.selected == Some(id)
-			&& self
-				.channel(id)
+	/// The open thread, when `id` in `channel` started it. Only the open thread has starter state.
+	fn thread_started_by(&self, channel: Id, id: Id) -> Option<Id> {
+		self.selected.filter(|thread| {
+			self.channel(*thread)
 				.is_some_and(|thread| thread.parent_id == Some(channel))
+				&& self.thread_starter_id(*thread) == id
+		})
 	}
 	fn patch_thread_starter(&mut self, patch: &MessagePatch) {
-		if !self.starts_open_thread(patch.channel, patch.id) {
+		if self.thread_started_by(patch.channel, patch.id).is_none() {
 			return;
 		}
 		// A fetch in flight may have read the message before this change, so ask again.
 		if self
 			.thread_starter
 			.pending
-			.is_some_and(|(thread, _)| thread == patch.id)
+			.is_some_and(|(_, starter, _)| starter == patch.id)
 		{
 			self.thread_starter.pending = None;
 		}
@@ -126,7 +142,7 @@ impl State {
 			.thread_starter
 			.loaded
 			.as_mut()
-			.filter(|(thread, _)| *thread == patch.id)
+			.filter(|(_, message)| message.id == patch.id)
 		else {
 			return;
 		};
@@ -142,19 +158,19 @@ impl State {
 		self.revision += 1;
 	}
 	fn delete_thread_starter(&mut self, channel: Id, id: Id) {
-		if !self.starts_open_thread(channel, id) {
+		let Some(thread) = self.thread_started_by(channel, id) else {
 			return;
-		}
+		};
 		let starter = &mut self.thread_starter;
-		starter.pending = starter.pending.filter(|(thread, _)| *thread != id);
+		starter.pending = starter.pending.filter(|(_, pending, _)| *pending != id);
 		if starter
 			.loaded
 			.as_ref()
-			.is_some_and(|(thread, _)| *thread == id)
+			.is_some_and(|(_, message)| message.id == id)
 		{
 			starter.loaded = None;
 		}
-		starter.failed = Some(id);
+		starter.failed = Some((thread, id));
 		self.revision += 1;
 	}
 	/// Counts a live vote on the shown starter, which needs history access to the parent.
@@ -168,7 +184,7 @@ impl State {
 	) {
 		// A fetch in flight may have read the poll before this vote, so ask again.
 		if !self.thread_starter.revoted
-			&& self.starts_open_thread(channel, message)
+			&& self.thread_started_by(channel, message).is_some()
 			&& self.thread_starter.pending.take().is_some()
 		{
 			self.thread_starter.revoted = true;
