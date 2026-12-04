@@ -1897,7 +1897,10 @@ fn inspect_layout<'a>(
 	let starter_id = starter.map(|message| message.id);
 	let messages: Vec<&Message> = starter
 		.into_iter()
-		.chain(display_rows(state, hide_blocked, hide_ignored))
+		.chain(
+			display_rows(state, hide_blocked, hide_ignored)
+				.filter(|message| !(starter_id.is_some() && message.kind == 21)),
+		)
 		.collect();
 	let mut rows = Vec::with_capacity(messages.len());
 	let mut previous = None;
@@ -9492,6 +9495,10 @@ mod tests {
 		else {
 			panic!("thread requests its starter");
 		};
+		let mut marker = test_support::message(thread.0 + 1, thread);
+		marker.kind = 21;
+		marker.reply_to = Some(thread);
+		state.timeline.insert(marker, false, false).unwrap();
 		let mut starter = test_support::message(thread.0, parent);
 		starter.content = "The message that started it all".into();
 		state.apply(client_core::Envelope {
