@@ -138,7 +138,7 @@ requirements, pinned tooling and package inspection. Native AppImage startup and
 upgrading remain unverified in
 the initial fast local pass.
 
-`cargo xtask package` builds the locked default release configuration. macOS gets `dist/Serein.app`; Windows gets an executable plus license files; Debian/Ubuntu Linux additionally produces a `.deb` with desktop integration and dependency metadata. On macOS, packaging replaces the executable through a fresh sibling file and rename, then seals the completed bundle with `codesign --force --sign -` and runs `codesign --verify --strict`. This is a **local ad-hoc signature**, with no signing identity, Developer ID certificate, or notarization. It verifies the staged bundle's integrity and does not certify Gatekeeper acceptance or a trusted publisher. The distinction between signature validity and trust is described in [Apple's code-signing guidance](https://developer.apple.com/library/archive/technotes/tn2206/_index.html).
+`cargo xtask package` builds the locked default release configuration. macOS gets `dist/Serein.app`; Windows gets an executable plus license files; Debian/Ubuntu Linux additionally produces a `.deb` with desktop integration and dependency metadata. On macOS, packaging replaces the executable through a fresh sibling file and rename, then seals the completed bundle with `codesign --force --sign -` and runs `codesign --verify --strict`. By default this is a **local ad-hoc signature**, with no signing identity, Developer ID certificate, or notarization; ad-hoc identity changes every build, so macOS asks again for keychain access after each rebuild. Setting `SEREIN_SIGNING_IDENTITY` to a code-signing identity (for example an Apple Development certificate) signs with it instead, keeping those grants across rebuilds. Either way it verifies the staged bundle's integrity and does not certify Gatekeeper acceptance or a trusted publisher. The distinction between signature validity and trust is described in [Apple's code-signing guidance](https://developer.apple.com/library/archive/technotes/tn2206/_index.html).
 
 Windows/Linux local staging artifacts remain unsigned. These are not certified installers. Use `ditto -c -k --keepParent dist/Serein.app dist/Serein-macos.zip` on macOS; normal archive tools may package Windows staging output. Do not modify bundle resources after sealing; rerun packaging when source documentation changes. Linux additionally supports `--format rpm`, `--format arch` and `--format dir`; release jobs target Ubuntu 26.04 (x86_64 and ARM64), Fedora 43/44, openSUSE Tumbleweed and Arch independently. Fedora 43 packaging was added in a local fast pass; its build and installation remain unverified until Linux CI and desktop validation. [Flatpak](../packaging/flatpak/README.md) builds offline against GNOME SDK 51 with the pinned Rust compiler and locked vendored sources. Its sandbox currently excludes direct V4L2 camera access, and host game IPC needs the documented socket link; desktop login/keyring/audio still need Linux runtime validation. [Signed repository preparation](../packaging/repositories/README.md) supports apt, dnf/zypper and pacman, but requires configured signing credentials and an HTTPS host; preparing artifacts does not publish repositories. Windows installer/signing and release reproducibility remain open work.
 
@@ -451,11 +451,12 @@ AppImages retain their original filename, validate the Type 2 ELF architecture,
 and atomically replace the outer image after shutdown. An immediate launch failure
 restores the previous image; the two-second check is not an application-health test.
 macOS checks strict code-signature validity and that the update's bundle identifier and
-TeamIdentifier match the installed app. This fork publishes ad-hoc signed builds without a
-TeamIdentifier or notarization, so Gatekeeper is not consulted and macOS relies on the same
-HTTPS/checksum trust boundary as Windows; a Developer ID install still rejects an ad-hoc update.
-Ad-hoc signatures change every build, so macOS may ask again for keychain, microphone or
-screen-recording access after an update. Windows currently relies on the repository's
+TeamIdentifier match the installed app. This fork's nightly workflow signs with the owner's Apple
+Development identity (secrets `MACOS_CERTIFICATE_BASE64`, `MACOS_CERTIFICATE_PASSWORD`,
+`MACOS_SIGNING_IDENTITY`) without notarization, so Gatekeeper is not consulted and macOS relies on
+the same HTTPS/checksum trust boundary as Windows. Because the identity is stable, keychain,
+microphone and screen-recording grants survive updates; an ad-hoc install rejects a signed update
+(and vice versa), so moving between them needs one manual reinstall. Windows currently relies on the repository's
 HTTPS/checksum trust boundary because its published packages are unsigned. When
 installed via the per-user installer (`%LOCALAPPDATA%\Programs\Serein`), write
 permissions are maintained without administrator elevation, and the update helper
