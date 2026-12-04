@@ -87,7 +87,8 @@ pub fn now_ms() -> i128 {
 }
 impl State {
 	pub fn can_create_poll(&self, channel: Id) -> bool {
-		self.can_send(channel)
+		self.showing(channel)
+			&& self.can_send_to(channel)
 			&& self.permission(channel, model::permissions::SEND_POLLS) == Some(true)
 	}
 	pub fn can_vote_poll(&self, message: &Message) -> bool {
@@ -219,7 +220,14 @@ impl State {
 		Ok(())
 	}
 	pub fn prepare_poll(&mut self, message: Option<Id>, action: Action) -> Option<crate::Command> {
-		let channel = self.selected?;
+		self.prepare_poll_in(self.selected?, message, action)
+	}
+	pub fn prepare_poll_in(
+		&mut self,
+		channel: Id,
+		message: Option<Id>,
+		action: Action,
+	) -> Option<crate::Command> {
 		if self.polls.pending.is_some() {
 			self.status = "Wait for the current poll action";
 			return None;
