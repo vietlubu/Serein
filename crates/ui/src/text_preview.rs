@@ -78,8 +78,13 @@ pub struct Rendered {
 struct Block {
 	quote: u8,
 	list: u8,
-	marker: Option<String>,
+	marker: Option<ListMarker>,
 	kind: BlockKind,
+}
+
+enum ListMarker {
+	Text(String),
+	Task(bool),
 }
 
 enum BlockKind {
@@ -283,7 +288,7 @@ struct Builder {
 	image: Option<String>,
 	quote: usize,
 	lists: Vec<Option<u64>>,
-	marker: Option<String>,
+	marker: Option<ListMarker>,
 	code: Option<(String, String)>,
 	table: Option<TableBuilder>,
 }
@@ -321,7 +326,7 @@ impl Builder {
 			Event::SoftBreak => self.span(" ", SpanStyle::default()),
 			Event::HardBreak => self.span("\n", SpanStyle::default()),
 			Event::TaskListMarker(checked) => {
-				self.marker = Some(if checked { "[x]" } else { "[ ]" }.into());
+				self.marker = Some(ListMarker::Task(checked));
 			}
 			Event::Rule => return self.flush() && self.push(BlockKind::Rule),
 			_ => {}
@@ -343,12 +348,14 @@ impl Builder {
 			}
 			Tag::Item => {
 				let flushed = self.flush();
-				self.marker = self.lists.last_mut().map(|list| match list {
-					Some(number) => {
-						*number += 1;
-						format!("{}.", *number - 1)
-					}
-					None => "•".into(),
+				self.marker = self.lists.last_mut().map(|list| {
+					ListMarker::Text(match list {
+						Some(number) => {
+							*number += 1;
+							format!("{}.", *number - 1)
+						}
+						None => "•".into(),
+					})
 				});
 				return flushed;
 			}
@@ -883,18 +890,30 @@ fn draw_block(
 		ui.spacing_mut().item_spacing.x = 0.0;
 		if let Some(marker) = &block.marker {
 			ui.add_space((inset - LIST_INDENT).max(0.0));
-			let label =
-				ui.painter()
-					.layout_no_wrap(marker.clone(), FontId::proportional(size), MUTED);
-			let gutter = LIST_INDENT.max(label.size().x + 5.0);
+			let label = match marker {
+				ListMarker::Text(text) => Some(ui.painter().layout_no_wrap(
+					text.clone(),
+					FontId::proportional(size),
+					MUTED,
+				)),
+				ListMarker::Task(_) => None,
+			};
+			let gutter = label
+				.as_ref()
+				.map_or(LIST_INDENT, |label| LIST_INDENT.max(label.size().x + 5.0));
 			ui.allocate_ui_with_layout(
 				egui::vec2(gutter, 0.0),
 				egui::Layout::top_down(egui::Align::Min),
 				|ui| {
 					ui.set_width(gutter);
 					// Use the same row layout as the body so both share a first-line baseline.
-					ui.horizontal_wrapped(|ui| {
-						ui.add(egui::Label::new(label).selectable(false).extend())
+					ui.horizontal_wrapped(|ui| match marker {
+						ListMarker::Text(_) => {
+							if let Some(label) = label {
+								ui.add(egui::Label::new(label).selectable(false).extend());
+							}
+						}
+						ListMarker::Task(checked) => task_checkbox(ui, *checked),
 					});
 				},
 			);
@@ -979,6 +998,24 @@ fn draw_block(
 	} else {
 		8.0
 	});
+}
+
+fn task_checkbox(ui: &mut egui::Ui, checked: bool) {
+	let (rect, response) = ui.allocate_exact_size(egui::Vec2::splat(15.0), Sense::hover());
+	response.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, false, checked, ""));
+	let accent = ui.visuals().hyperlink_color;
+	let fill = if checked { accent } else { PANEL };
+	let outline = if checked { accent } else { MUTED };
+	ui.painter().rect(
+		rect,
+		3,
+		fill,
+		Stroke::new(1.0, outline),
+		egui::StrokeKind::Inside,
+	);
+	if checked {
+		crate::icons::paint(ui.painter(), Icon::Check, rect.shrink(2.0), PANEL);
+	}
 }
 
 fn table(
@@ -1238,12 +1275,7 @@ mod tests {
 			}
 		}
 		let body = "The item wraps over several lines at a narrow preview width.";
-		for (syntax, marker) in [
-			("- ", "•"),
-			("123. ", "123."),
-			("- [x] ", "[x]"),
-			("- [ ] ", "[ ]"),
-		] {
+		for (syntax, marker) in [("- ", "•"), ("123. ", "123.")] {
 			let document = parse("a.md", format!("{syntax}{body}").as_bytes()).unwrap();
 			let ctx = egui::Context::default();
 			let output = ctx.run_ui(
@@ -1284,6 +1316,22 @@ mod tests {
 			assert!(marker.pos.x + marker.galley.size().x < body.pos.x);
 			output.drop_without_applying_deltas();
 		}
+	}
+
+	#[test]
+	fn task_lists_keep_checkbox_state_out_of_the_item_text() {
+		let document = parse("a.md", b"- [x] Done\n- [ ] Pending\n").unwrap();
+		let [done, pending] = document.blocks.as_slice() else {
+			panic!("expected two task list items");
+		};
+		assert!(matches!(done.marker, Some(ListMarker::Task(true))));
+		assert!(matches!(pending.marker, Some(ListMarker::Task(false))));
+		assert_eq!(
+			spans(&document)
+				.map(|span| span.text.as_str())
+				.collect::<Vec<_>>(),
+			["Done", "Pending"]
+		);
 	}
 
 	#[test]
