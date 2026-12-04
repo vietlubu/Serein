@@ -1674,13 +1674,15 @@ impl DiscordApi {
 			Command::ThreadStarter {
 				thread,
 				parent,
+				message,
 				request,
 			} => {
-				// Documented single-message read; a thread shares its id with its starter.
+				// Read the parent message identified by the thread's start marker.
+				let message_id = message;
 				let result = self
 					.request(
 						Method::GET,
-						&format!("/channels/{parent}/messages/{thread}"),
+						&format!("/channels/{parent}/messages/{message}"),
 						None,
 					)
 					.await
@@ -1690,7 +1692,7 @@ impl DiscordApi {
 							.map_err(|_| Failure::Protocol)
 					})
 					.and_then(|message| {
-						if message.id == thread && message.channel == parent {
+						if message.id == message_id && message.channel == parent {
 							Ok(message)
 						} else {
 							Err(Failure::Protocol)

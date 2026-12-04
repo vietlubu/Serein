@@ -4865,10 +4865,11 @@ impl Desktop {
 				Command::ThreadStarter {
 					thread,
 					parent,
+					message,
 					request,
 				} => {
 					// The fixture thread hangs off a synthetic parent message with its own id.
-					let mut message = test_support::message(thread.0, parent);
+					let mut message = test_support::message(message.0, parent);
 					message.content =
 						"This synthetic message started the thread; replies continue below.".into();
 					Event::ThreadStarter {

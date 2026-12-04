@@ -1656,7 +1656,10 @@ fn inspect_layout<'a>(
 	let starter_id = starter.map(|message| message.id);
 	let messages: Vec<&Message> = starter
 		.into_iter()
-		.chain(display_rows(state, hide_blocked, hide_ignored))
+		.chain(
+			display_rows(state, hide_blocked, hide_ignored)
+				.filter(|message| !(starter_id.is_some() && message.kind == 21)),
+		)
 		.collect();
 	let mut rows = Vec::with_capacity(messages.len());
 	let mut previous = None;
@@ -6199,9 +6202,9 @@ impl TimelineView {
 			crate::design::ImageSection::MessageList,
 		);
 		let see_through = surface.a() < 255;
-		let slowmode = state
-			.selected
-			.filter(|channel| state.slowmode(*channel).is_some() && state.can_compose(*channel));
+		let slowmode = state.selected.filter(|channel| {
+			state.channel(*channel).is_some_and(|c| c.slowmode > 0) && state.can_compose(*channel)
+		});
 		let fade_height = if see_through && self.following {
 			0.0
 		} else if typing.is_some() || slowmode.is_some() {
@@ -8381,6 +8384,10 @@ mod tests {
 		else {
 			panic!("thread requests its starter");
 		};
+		let mut marker = test_support::message(thread.0 + 1, thread);
+		marker.kind = 21;
+		marker.reply_to = Some(thread);
+		state.timeline.insert(marker, false, false).unwrap();
 		let mut starter = test_support::message(thread.0, parent);
 		starter.content = "The message that started it all".into();
 		state.apply(client_core::Envelope {

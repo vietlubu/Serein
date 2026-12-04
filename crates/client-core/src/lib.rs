@@ -235,6 +235,7 @@ pub enum Command {
 	ThreadStarter {
 		thread: Id,
 		parent: Id,
+		message: Id,
 		request: u64,
 	},
 	/// The card under a thread's starter: its latest message, and its channel when unloaded.
