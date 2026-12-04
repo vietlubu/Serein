@@ -2047,7 +2047,7 @@ post-menu-context-follow-this-post-to-change-its-notifications = Подпиши�
 # Context: context
 post-menu-context-follow-this-thread-to-change-its-notifications = Подпишитесь на эту ветку, чтобы изменить её уведомления.
 # Context: context
-post-menu-context-follow-thread = Подписаться на ветку
+post-menu-context-follow-thread = Присоединиться к ветке
 # Context: context
 post-menu-context-loading = Загрузка
 # Context: context
@@ -2079,7 +2079,7 @@ post-menu-context-settings = настройки
 # Context: context
 post-menu-context-unfollow-post = Отписаться от публикации
 # Context: context
-post-menu-context-unfollow-thread = Отписаться от ветки
+post-menu-context-unfollow-thread = Покинуть ветку
 # Context: context
 post-menu-context-unlock-post = Разблокировать публикацию
 # Context: context
@@ -4059,7 +4059,7 @@ timeline-message-actions-mark-unread = Отметить как непрочит�
 timeline-message-actions-pin-message = Закрепить сообщение
 # Context: message_actions
 timeline-message-actions-reply = Ответить
-timeline-message-actions-translate = Перевести (откроется браузер)
+timeline-message-actions-translate = Перевести
 # Context: message_actions
 timeline-message-actions-unpin-message = Открепить сообщение
 # Context: message_actions
@@ -5607,3 +5607,13 @@ inbox-reminder-time = Дата и время (ГГГГ-ММ-ДД ЧЧ:ММ)
 inbox-reminder-save = Сохранить напоминание
 inbox-reminder-invalid = Используйте формат ГГГГ-ММ-ДД ЧЧ:ММ.
 inbox-reminder-past = Выберите время в будущем.
+
+composer-format-bold = Полужирный
+composer-format-code = Код
+composer-format-code-block = Блок кода
+composer-format-italic = Курсив
+composer-format-quote = Цитата
+composer-format-spoiler = Спойлер
+composer-format-strike = Зачёркнутый
+composer-format-underline = Подчёркнутый
+slowmode-immune = Медленный режим на вас не действует

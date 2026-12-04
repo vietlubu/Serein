@@ -265,7 +265,7 @@ archives-active-threads = AKTIVNÍ VLÁKNA
 # Context: show
 archives-show-active-threads-come-from-the-session-older-threads-load-25 = Aktivní vlákna pocházejí z relace; starší vlákna se načítají 25 najednou. Otevření načte zprávy bez připojení.
 # Context: show
-archives-show-archives-active-threads = archivuje aktivní vlákna
+archives-show-archives-active-threads = aktivních vláken
 # Context: show
 archives-show-archives-are-unavailable-while-disconnected-or-without-channel-access = Při odpojení nebo bez přístupu ke kanálu nejsou archivy dostupné.
 # Context: show
@@ -2040,7 +2040,7 @@ post-menu-context-follow-this-post-to-change-its-notifications = Chcete-li změn
 # Context: context
 post-menu-context-follow-this-thread-to-change-its-notifications = Chcete-li změnit oznámení, začněte toto vlákno sledovat.
 # Context: context
-post-menu-context-follow-thread = Sledovat vlákno
+post-menu-context-follow-thread = Připojit se k vláknu
 # Context: context
 post-menu-context-loading = Načítání
 # Context: context
@@ -2072,7 +2072,7 @@ post-menu-context-settings = nastavení
 # Context: context
 post-menu-context-unfollow-post = Přestat sledovat příspěvek
 # Context: context
-post-menu-context-unfollow-thread = Přestat sledovat vlákno
+post-menu-context-unfollow-thread = Opustit vlákno
 # Context: context
 post-menu-context-unlock-post = Odemknout příspěvek
 # Context: context
@@ -4050,7 +4050,7 @@ timeline-message-actions-mark-unread = Označit jako nepřečtené
 timeline-message-actions-pin-message = Připnout zprávu
 # Context: message_actions
 timeline-message-actions-reply = Odpovědět
-timeline-message-actions-translate = Přeložit (otevře prohlížeč)
+timeline-message-actions-translate = Přeložit
 # Context: message_actions
 timeline-message-actions-unpin-message = Odepnout zprávu
 # Context: message_actions
@@ -5494,3 +5494,108 @@ stage-accept-invite = Přijmout a mluvit
 stage-decline-invite = Odmítnout
 # Context: stage
 stage-audience-more = +{ $count } dalších
+
+composer-format-bold = Tučné
+composer-format-code = Kód
+composer-format-code-block = Blok kódu
+composer-format-italic = Kurzíva
+composer-format-quote = Citace
+composer-format-spoiler = Spoiler
+composer-format-strike = Přeškrtnuté
+composer-format-underline = Podtržené
+embeds-remove-cancel = Zrušit
+embeds-remove-confirm = Odebrat všechny náhledy
+embeds-remove-confirm-body = Tím všem odebereš náhledy odkazů z této zprávy. Podržením klávesy Shift při kliknutí na ✕ přeskočíš potvrzení.
+embeds-remove-confirm-title = Odebrat všechny náhledy?
+embeds-remove-embeds = Odebrat všechny náhledy
+embeds-remove-unavailable = Náhledy z této zprávy nelze odebrat.
+inbox = Doručená pošta
+inbox-close = Zavřít doručenou poštu
+inbox-complete-reminder = Označit za hotové
+inbox-edit-reminder = Upravit připomínku
+inbox-empty-bookmarks-detail = Klikni na zprávu pravým tlačítkem a zvol Přidat do záložek.
+inbox-empty-bookmarks-title = Žádné záložky
+inbox-empty-mentions-detail = Zde najdeš zmínky za posledních 7 dní.
+inbox-empty-mentions-title = Žádné nedávné zmínky
+inbox-empty-reminders-detail = Klikni na zprávu pravým tlačítkem a zvol Vytvořit připomínku.
+inbox-empty-reminders-title = Žádné připomínky
+inbox-empty-unread-detail = Zde najdeš nepřečtené konverzace.
+inbox-empty-unread-title = Máš vše přečtené
+inbox-loading = Načítání doručené pošty
+inbox-mark-read = Označit jako přečtené
+inbox-older-bookmarks = Starší záložky
+inbox-older-mentions = Starší zmínky
+inbox-reload = Znovu načíst doručenou poštu
+inbox-remind-1-hour = Za 1 hodinu
+inbox-remind-20-minutes = Za 20 minut
+inbox-remind-3-hours = Za 3 hodiny
+inbox-remind-custom = Vlastní…
+inbox-remind-next-week = Příští týden v 9:00
+inbox-remind-tomorrow = Zítra v 9:00
+inbox-reminder-due = Naplánováno na { $time }
+inbox-reminder-invalid = Použij formát YYYY-MM-DD HH:MM.
+inbox-reminder-overdue = Po termínu · { $time }
+inbox-reminder-past = Vyber datum a čas v budoucnosti.
+inbox-reminder-save = Uložit připomínku
+inbox-reminder-time = Datum a čas (YYYY-MM-DD HH:MM)
+inbox-reminder-title = Připomenout mi
+inbox-remove-bookmark = Odebrat ze záložek
+inbox-retry = Zkusit znovu
+inbox-tab-bookmarks = Záložky
+inbox-tab-mentions = Zmínky
+inbox-tab-reminders = Připomínky
+inbox-tab-unread = Nepřečtené
+inbox-unavailable = Doručená pošta není bez připojení dostupná.
+inbox-unknown-conversation = Neznámá konverzace
+inbox-unread-loading = Načítání nepřečtených zpráv
+inbox-unread-none-loaded = Žádné nepřečtené zprávy k zobrazení.
+notification-settings-unsent-draft-reminder = Připomínat neodeslané zprávy
+notification-settings-unsent-draft-reminder-description = Zobrazí oznámení, pokud po opuštění konverzace zůstane zpráva po tuto dobu neodeslaná. Kliknutím na oznámení se vrátíš do konverzace.
+notification-settings-unsent-draft-reminder-off = Vypnuto
+post-menu-context-open-in-full-view = Otevřít v plném zobrazení
+post-menu-context-pins = Připnuté zprávy
+post-menu-context-search = Hledat
+post-menu-settings-hide-after-hint = Vlákna se po uplynutí nastavené doby neaktivity skryjí ze seznamu kanálů.
+post-menu-settings-post-name = Název příspěvku
+post-menu-settings-slowmode-hint = Členové mohou v tomto intervalu poslat jen jednu zprávu, pokud nemají oprávnění obejít pomalý režim.
+post-menu-settings-spoiler-channel = Kanál se spoilery
+post-menu-settings-spoiler-channel-detail = Označ kanál jako obsahující spoilery. Zvraty v ději a citlivá témata zůstanou skrytá, dokud je uživatelé nezobrazí.
+post-menu-settings-thread-name = Název vlákna
+settings-instant-mobile-push = Okamžitá oznámení na mobil
+settings-instant-mobile-push-description = Discord odkládá oznámení na mobil, dokud počítač vypadá aktivně. Tato relace se vždy hlásí jako nečinná, i během hlasových hovorů, aby oznámení dorazila hned. Ostatní tě uvidí jako nečinného uživatele.
+slowmode-immune = Neomezeno pomalým režimem
+thread-pane-close = Zavřít
+thread-pane-empty = V tomto vlákně ještě nejsou žádné zprávy.
+thread-pane-failed = Toto vlákno se nepodařilo načíst.
+thread-pane-loading = Načítání vlákna…
+thread-pane-message-hint = Napsat do „{ $thread }“
+thread-pane-not-sent = Neodesláno. Otevři vlákno a zkus to znovu.
+thread-pane-started-by = Zahájil(a) { $name }
+timeline-message-actions-bookmark-message = Přidat do záložek
+timeline-message-actions-create-reminder = Vytvořit připomínku
+timeline-message-actions-show-original = Zobrazit originál
+timeline-message-translated = (přeloženo)
+timeline-message-translating = Překládání…
+translation-endpoint-label = Koncový bod
+translation-engine-google = Překladač Google
+translation-engine-google-description = Neoficiální bezplatný koncový bod bez klíče. Počet požadavků může být omezený.
+translation-engine-openai = API kompatibilní s OpenAI
+translation-error-endpoint = Překlad se nezdařil. Koncový bod musí používat HTTPS, na localhostu je možné použít HTTP.
+translation-error-missing-key = Překlad se nezdařil. Nejdřív ulož klíč API v nastavení.
+translation-error-network = Překlad se nezdařil. Služba není dostupná.
+translation-error-rate-limited = Překlad se nezdařil. Služba omezuje počet požadavků. Zkus to později.
+translation-error-response = Překlad se nezdařil. Služba vrátila neočekávanou odpověď.
+translation-error-too-long = Překlad se nezdařil. Zpráva je příliš dlouhá.
+translation-error-unauthorized = Překlad se nezdařil. Klíč API byl odmítnut.
+translation-group = Překlad zpráv
+translation-key-description = Klíč se ukládá pouze do systémového úložiště přihlašovacích údajů.
+translation-key-failed = Systémové úložiště přihlašovacích údajů není dostupné.
+translation-key-label = Klíč API
+translation-key-remove = Odebrat klíč
+translation-key-removed = Klíč API byl odebrán.
+translation-key-save = Uložit klíč
+translation-key-saved = Klíč API byl uložen.
+translation-language-description = Ikona zeměkoule u zprávy odešle vybrané službě pouze text této zprávy.
+translation-language-follow = Stejný jazyk jako Serein
+translation-language-label = Překládat do
+translation-model-label = Model
