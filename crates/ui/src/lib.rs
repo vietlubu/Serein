@@ -200,7 +200,7 @@ mod user_menu;
 mod verification;
 mod voice;
 use client_core::{Command, MAX_DRAFT_BYTES, State};
-use egui::{RichText, TextEdit};
+use egui::RichText;
 use model::{Freshness, Id};
 pub use verification::VerificationUi;
 pub use voice::{
@@ -4615,8 +4615,6 @@ impl MessagingUi {
 		} else {
 			Vec::new()
 		};
-		let mass_mentions =
-			state.permission(channel, model::permissions::MENTION_EVERYONE) == Some(true);
 		let cursor = egui::text_edit::TextEditState::load(ctx, composer_id)
 			.and_then(|s| s.cursor.char_range())
 			.filter(|r| r.is_empty())
@@ -4995,145 +4993,39 @@ impl MessagingUi {
 							edit_state.store(ctx, composer_id);
 							mention_changed = true;
 						}
-                        if keyboard_enabled
-                            && !self.ime_active
-                            && !ime_this_frame
-                            && ctx.memory(|m| m.has_focus(composer_id))
-							&& let Some(style) = formatting::Style::consume(ctx, &self.keybinds)
+                        if keyboard_enabled && !self.ime_active && !ime_this_frame
+                            && let Some(applied) = formatting::shortcut(
+                                ctx, composer_id, &self.keybinds, draft, remaining, editing_here,
+                            )
                         {
-                            let mut edit_state =
-                                egui::text_edit::TextEditState::load(ctx, composer_id).unwrap_or_default();
-                            let range = edit_state.cursor.char_range();
-                            if let Some(range) = formatting::apply(draft, style, range, remaining, editing_here) {
-                                edit_state.cursor.set_char_range(Some(range));
-                                edit_state.store(ctx, composer_id);
-                                mention_changed = true;
-                            } else {
-                                state.status = "Formatting will not fit. Shorten this message or free draft space.";
+                            mention_changed |= applied;
+                            if !applied {
+                                state.status = formatting::DID_NOT_FIT;
                             }
                         }
                         let rich_layout = &mut self.composer_layout;
-                        if !self.ime_active
-                            && !ime_this_frame
-                            && ctx.input(|i| {
-                                i.key_pressed(egui::Key::Backspace) || i.key_pressed(egui::Key::Delete)
-                            })
-                        {
-                            rich_layout.galley_games(
-                                ui,
-                                draft,
-                                ui.available_width(),
-                                &mention_users,
-                                mentions::known_roles(state, channel),
-                                &state.channels,
-                                &state.game_mentions,
-                                mass_mentions,
-                                &mut self.avatars,
-                                demo,
-                            );
-                            rich_layout.select_deleted_inline(ctx, composer_id);
-                        }
                         let selection = text_menu::selection_for_menu(ctx, composer_id);
                         let char_limit = max_content + if editing_here { 0 } else { model::message_options::PREFIX_ALLOWANCE };
                         if keyboard_enabled && !self.ime_active && !ime_this_frame {
                             composer_text::paste_link_on_selection(ctx, composer_id, draft, char_limit);
                         }
-                        // Right-to-left drafts are drawn in visual order, so arrows follow the
-                        // reading direction of the paragraph holding the caret.
-                        let bidi_draft = rich_layout.bidi_active(draft);
-                        if bidi_draft
-                            && ctx.memory(|m| m.has_focus(composer_id))
-                            && egui::text_edit::TextEditState::load(ctx, composer_id)
-                                .and_then(|state| state.cursor.char_range())
-                                .is_some_and(|range| composer_text::paragraph_rtl(draft, range.primary.index.0))
-                        {
-                            ctx.input_mut(|input| {
-                                for event in &mut input.events {
-                                    if let egui::Event::Key { key, .. } = event {
-                                        *key = match *key {
-                                            egui::Key::ArrowLeft => egui::Key::ArrowRight,
-                                            egui::Key::ArrowRight => egui::Key::ArrowLeft,
-                                            other => other,
-                                        };
-                                    }
-                                }
-                            });
-                        }
-                        let scrolled = egui::ScrollArea::vertical()
-                            .id_salt((composer_id, channel, editing_key))
-                            .max_height(ui.ctx().viewport_rect().height() * 0.5)
-                            .min_scrolled_height(ui.ctx().viewport_rect().height() * 0.5)
-                            .auto_shrink([false, true])
-                            .show(ui, |ui| {
-                                let mut layouter = |ui: &egui::Ui, buffer: &dyn egui::TextBuffer, width: f32| {
-                                    rich_layout.galley_games(
-                                        ui,
-                                        buffer.as_str(),
-                                        width,
-                                        &mention_users,
-                                        mentions::known_roles(state, channel),
-                                        &state.channels,
-                                        &state.game_mentions,
-                                        mass_mentions,
-                                        &mut self.avatars,
-                                        demo,
-                                    )
-                                };
-                                // Multiline edits wrap their hint; a pre-laid galley keeps a
-                                // long channel name on one elided line.
-                                let hint = if draft.is_empty() {
-                                    let mut job = egui::text::LayoutJob::simple_singleline(
-                                        placeholder.clone(),
-                                        egui::TextStyle::Body.resolve(ui.style()),
-                                        ui.visuals().weak_text_color(),
-                                    );
-                                    job.wrap = egui::text::TextWrapping::truncate_at_width(ui.available_width());
-                                    egui::WidgetText::from(ui.painter().layout_job(job))
-                                } else {
-                                    egui::WidgetText::default()
-                                };
-                                let selection_slot = ui.painter().add(egui::Shape::Noop);
-                                let mut output = ui.scope(|ui| {
-                                // The composer paints the caret and selection of visual-order drafts.
-                                if bidi_draft {
-                                    let visuals = ui.visuals_mut();
-                                    visuals.text_cursor.stroke.color = egui::Color32::TRANSPARENT;
-                                    visuals.selection.bg_fill = egui::Color32::TRANSPARENT;
-                                }
-                                TextEdit::multiline(draft)
-                                    .interactive(keyboard_enabled)
-                                    .layouter(&mut layouter)
-                                    .id(composer_id)
-                                    .event_filter(egui::EventFilter {
-                                        horizontal_arrows: true, vertical_arrows: true, escape: editing_here,
-                                        ..Default::default()
-                                    })
-                                    .char_limit(char_limit)
-                                    .desired_rows(1)
-                                    .desired_width(f32::INFINITY)
-                                    // Horizontal layouts reserve the interaction height, including around icons.
-                                    .min_size(egui::vec2(0.0, ui.spacing().interact_size.y))
-                                    .align(egui::Align2::LEFT_CENTER)
-                                    .frame(egui::Frame::NONE)
-                                    .hint_text(hint)
-                                    .show(ui)
-                                }).inner;
-                                rich_layout.bidi_pointer(&mut output, ctx);
-                                rich_layout.paint(ui, &output, &mut self.avatars);
-                                if bidi_draft {
-                                    rich_layout.paint_bidi(ui, &output, selection_slot);
-                                } else {
-                                    // Visual-order drafts move glyphs away from their chars.
-                                    self.spelling.paint(ui, &output, draft);
-                                    self.spelling.track_pointer(ctx, composer_id, &output, draft);
-                                }
-                                output
-                            });
-                        let selection_clip = scrolled.inner_rect.intersect(ui.clip_rect());
-                        let mut output = scrolled.inner;
-                        if !self.ime_active && !ime_this_frame {
-                            rich_layout.snap_cursor(&mut output, ctx);
-                        }
+                        let (mut output, selection_clip) = rich_layout.edit(
+                            ui,
+                            draft,
+                            composer_text::Editor {
+                                id: composer_id,
+                                scroll_id: composer_id.with((channel, editing_key)),
+                                hint: &placeholder,
+                                char_limit,
+                                interactive: keyboard_enabled,
+                                escape: editing_here,
+                                ime: self.ime_active || ime_this_frame,
+                            },
+                            mentions::MentionSource { state, channel },
+                            &mention_users,
+                            &mut self.avatars,
+                            Some(&mut self.spelling),
+                        );
                         if mention_changed || (mention_enabled && suggestion_pointer) {
                             output.response.request_focus();
                         }
@@ -5190,30 +5082,15 @@ impl MessagingUi {
                         ) {
                             self.menu_paste = Some(composer_id);
                         }
-                        if keyboard_enabled && !ctx.any_popup_open() {
-                            formatting::keep_editor_focus(&output.response);
-                        }
-                        if keyboard_enabled && !self.ime_active && !ime_this_frame
-                            && !mention_changed && output.response.has_focus()
-                            && ctx.input(|i| i.focused && !i.pointer.is_decidedly_dragging())
-                            && !ctx.any_popup_open()
-                            && let Some(range) = output.state.cursor.char_range().filter(|range| !range.is_empty())
-                            && let Some(anchor) = rich_layout.selection_anchor(&output, range, selection_clip)
-                            && let Some(style) = formatting::toolbar(
-                                ui, composer_id, anchor,
-                                draft.chars().skip(range.as_sorted_char_range().start.0)
-                                    .take(range.primary.index.0.abs_diff(range.secondary.index.0)).any(|c| c == '\n'),
-                                colors,
+                        if keyboard_enabled
+                            && let Some(applied) = formatting::selection(
+                                ui, draft, remaining, editing_here, rich_layout, &mut output,
+                                selection_clip, self.ime_active || ime_this_frame || mention_changed,
                             )
                         {
-                            if let Some(range) = formatting::apply(draft, style, Some(range), remaining, editing_here) {
-                                output.state.cursor.set_char_range(Some(range));
-                                output.state.clone().store(ctx, composer_id);
-                                output.response.request_focus();
-                                mention_changed = true;
-                                ctx.request_repaint();
-                            } else {
-                                state.status = "Formatting will not fit. Shorten this message or free draft space.";
+                            mention_changed |= applied;
+                            if !applied {
+                                state.status = formatting::DID_NOT_FIT;
                             }
                         }
                         let edit = output.response;
@@ -6486,8 +6363,16 @@ impl MessagingUi {
 				.frame(egui::Frame::new().fill(design::window_palette(ui).chat))
 				.show(ui, |ui| {
 					if creating {
-						self.thread_create
-							.show(ui, state, &mut commands, &self.keybinds);
+						self.thread_create.show(
+							ui,
+							state,
+							&mut commands,
+							&self.keybinds,
+							&mut self.avatars,
+							&mut self.profile,
+							&mut self.timeline,
+							self.hide_nitro_emojis,
+						);
 					} else {
 						self.thread_pane.show(
 							ui,
@@ -7319,7 +7204,7 @@ impl MessagingUi {
 			let name = state
 				.timeline
 				.get(message)
-				.map(|m| thread_create::suggested_name(&crate::i18n::message_text(m)))
+				.map(|m| thread_create::starter_name(ui, state, m))
 				.unwrap_or_default();
 			self.thread_create.open(channel, Some(message), name);
 		}
