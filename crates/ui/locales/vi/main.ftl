@@ -265,7 +265,7 @@ archives-active-threads = CHỦ ĐỀ HOẠT ĐỘNG
 # Context: show
 archives-show-active-threads-come-from-the-session-older-threads-load-25 = Chủ đề hoạt động đến từ phiên; chủ đề cũ hơn tải 25 cùng một lúc. Mở tải tin nhắn mà không cần tham gia.
 # Context: show
-archives-show-archives-active-threads = lưu trữ chủ đề hoạt động
+archives-show-archives-active-threads = thread đang hoạt động
 # Context: show
 archives-show-archives-are-unavailable-while-disconnected-or-without-channel-access = Kho lưu trữ không khả dụng khi bị ngắt kết nối hoặc không có quyền truy cập kênh.
 # Context: show
