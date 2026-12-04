@@ -188,6 +188,7 @@ impl<'a> Invocation<'a> {
 
 /// One pending DM handoff, bounded by the composer's 2,000-character input limit.
 pub(super) struct PendingMessage {
+	peek: bool,
 	generation: u64,
 	user: Id,
 	origin: Id,
@@ -280,6 +281,10 @@ impl crate::MessagingUi {
 		}
 		match action {
 			Action::Text(content) => {
+				if self.parked_attachment_channels.contains(&channel) {
+					self.attachment_target = Some(channel);
+					return true;
+				}
 				let original_bytes = state.drafts.get(&channel).map_or(0, String::capacity);
 				if state.draft_bytes().saturating_sub(original_bytes) + content.capacity()
 					> MAX_DRAFT_BYTES
@@ -289,10 +294,16 @@ impl crate::MessagingUi {
 					return true;
 				}
 				let original = state.drafts.insert(channel, content).expect("source draft");
-				let files = self.selected_files();
+				let files = if self.has_staged_files(state, channel) {
+					self.selected_files()
+				} else {
+					Vec::new()
+				};
 				let names: Vec<_> = files.iter().map(|(name, _)| name.as_str()).collect();
 				if let Some(command) = state.prepare_send_with_attachments(&names) {
-					self.stage_pending_upload(ctx, &command);
+					if !files.is_empty() {
+						self.stage_pending_upload(ctx, &command);
+					}
 					self.clear_draft(state, channel);
 					self.timeline.follow_latest(state);
 					commands.push(command);
@@ -317,66 +328,87 @@ impl crate::MessagingUi {
 					Err(error) => state.status = error,
 				}
 			}
-			Action::Message {
-				recipient: query,
-				text,
-			} => {
-				if self.attachment.is_some() || !self.attachment_files.is_empty() {
-					state.status = "Send or remove the selected attachments before using /msg.";
-					return true;
-				}
-				if self.slash_direct.is_some() {
-					state.status = "Wait for the previous direct message to open.";
-					return true;
-				}
-				let user = match recipient(state, channel, query) {
-					Ok(user) => user,
-					Err(error) => {
-						state.status = error;
-						return true;
-					}
-				};
-				let text = text.to_owned();
-				if state.draft_bytes() + source.capacity() + text.capacity() > MAX_DRAFT_BYTES {
-					state.status = "Clear some draft space before using /msg. Your draft was kept.";
-					return true;
-				}
-				let pending = PendingMessage {
-					generation: state.generation,
-					user,
-					origin: channel,
-					source,
-					text,
-				};
-				if let Some(target) = direct_channel(state, user) {
-					if let Err(error) = self.check_slash_direct(state, &pending, target) {
-						state.status = error;
-						return true;
-					}
-					if let Some(command) = state.select(target) {
-						commands.push(command);
-					}
-					if state.selected == Some(target) {
-						self.stage_slash_direct(state, pending, target);
-					}
-				} else if state.friend(user).is_none() {
-					state.status = "Open a DM with this user first, or choose a friend with /msg.";
-				} else if let Some(command) = state.open_friend_dm(user) {
-					self.slash_direct = Some(pending);
-					commands.push(command);
-				}
+			Action::Message { recipient, text } => {
+				self.open_slash_direct(state, channel, &source, recipient, text, false, commands);
 			}
 		}
 		true
+	}
+
+	#[allow(clippy::too_many_arguments)]
+	pub(super) fn open_slash_direct(
+		&mut self,
+		state: &mut State,
+		channel: Id,
+		source: &str,
+		query: &str,
+		text: &str,
+		peek: bool,
+		commands: &mut Vec<Command>,
+	) -> bool {
+		if self.has_staged_files(state, channel) {
+			state.status = "Send or remove the selected attachments before using /msg.";
+			return false;
+		}
+		if self.slash_direct.is_some() {
+			state.status = "Wait for the previous direct message to open.";
+			return false;
+		}
+		let user = match recipient(state, channel, query) {
+			Ok(user) => user,
+			Err(error) => {
+				state.status = error;
+				return false;
+			}
+		};
+		if state
+			.draft_bytes()
+			.saturating_add(source.len())
+			.saturating_add(text.len())
+			> MAX_DRAFT_BYTES
+		{
+			state.status = "Clear some draft space before using /msg. Your draft was kept.";
+			return false;
+		}
+		let pending = PendingMessage {
+			peek,
+			generation: state.generation,
+			user,
+			origin: channel,
+			source: source.to_owned(),
+			text: text.to_owned(),
+		};
+		if let Some(target) = direct_channel(state, user) {
+			if let Err(error) = self.check_slash_direct(state, &pending, target) {
+				state.status = error;
+				return false;
+			}
+			commands.extend(state.select(target));
+			if state.selected == Some(target) {
+				self.stage_slash_direct(state, pending, target);
+				return true;
+			}
+		} else if state.friend(user).is_none() {
+			state.status = "Open a DM with this user first, or choose a friend with /msg.";
+		} else if let Some(command) = state.open_friend_dm(user) {
+			self.slash_direct = Some(pending);
+			commands.push(command);
+		}
+		false
 	}
 
 	pub(super) fn finish_slash_direct(&mut self, state: &mut State) {
 		let Some(pending) = self.slash_direct.take() else {
 			return;
 		};
-		if pending.generation != state.generation
-			|| state.drafts.get(&pending.origin) != Some(&pending.source)
-		{
+		let origin = if pending.peek {
+			self.peek_draft()
+				.filter(|(thread, _)| *thread == pending.origin)
+				.map(|(_, draft)| draft)
+		} else {
+			state.drafts.get(&pending.origin).map(String::as_str)
+		};
+		if pending.generation != state.generation || origin != Some(pending.source.as_str()) {
 			return;
 		}
 		if let Some(target) =
@@ -386,7 +418,7 @@ impl crate::MessagingUi {
 				Ok(()) => self.stage_slash_direct(state, pending, target),
 				Err(error) => state.status = error,
 			}
-		} else if state.selected == Some(pending.origin) && state.user_action_pending() {
+		} else if state.showing(pending.origin) && state.user_action_pending() {
 			self.slash_direct = Some(pending);
 		}
 	}
@@ -415,10 +447,14 @@ impl crate::MessagingUi {
 		{
 			return Err("Draft budget full. Clear an existing draft before using /msg.");
 		}
-		let source_bytes = state
-			.drafts
-			.get(&pending.origin)
-			.map_or(0, String::capacity);
+		let source_bytes = if pending.peek {
+			0
+		} else {
+			state
+				.drafts
+				.get(&pending.origin)
+				.map_or(0, String::capacity)
+		};
 		if state.draft_bytes().saturating_sub(source_bytes) + pending.text.capacity()
 			> MAX_DRAFT_BYTES
 		{
@@ -428,7 +464,12 @@ impl crate::MessagingUi {
 	}
 
 	fn stage_slash_direct(&mut self, state: &mut State, pending: PendingMessage, target: Id) {
-		self.clear_draft(state, pending.origin);
+		if pending.peek {
+			self.thread_pane
+				.clear_unsent(pending.origin, &pending.source);
+		} else {
+			self.clear_draft(state, pending.origin);
+		}
 		if !pending.text.is_empty() {
 			state.drafts.insert(target, pending.text);
 			self.draft_changes.push(target);

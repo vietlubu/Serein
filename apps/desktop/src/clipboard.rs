@@ -88,6 +88,7 @@ enum Read {
 
 fn read(request: ui::AttachmentPaste) -> Result<Read, &'static str> {
 	let ui::AttachmentPaste {
+		channel: _,
 		target: _,
 		text,
 		image,
@@ -246,6 +247,7 @@ mod tests {
 		let mut clipboard = arboard::Clipboard::new().unwrap();
 		clipboard.set().file_list(&[&file]).unwrap();
 		let request = ui::AttachmentPaste {
+			channel: model::Id(1),
 			target: eframe::egui::Id::unique("paste"),
 			text: None,
 			image: None,
