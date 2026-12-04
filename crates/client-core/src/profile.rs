@@ -2011,6 +2011,7 @@ mod tests {
 			nonce: None,
 			reply_to: None,
 			reply_deleted: false,
+			thread: None,
 			interaction: None,
 			forwarded: false,
 			forward_origin: None,

@@ -215,7 +215,9 @@ fn join_spaced_tables(source: &str, options: Options) -> Cow<'_, str> {
 					.iter()
 					.rev()
 					.take_while(|&&b| b == b'\\')
-					.count() % 2 == 0
+					.count()
+					% 2
+					== 0
 			})
 			.count();
 		let delimiter = content.split('|').all(|cell| {

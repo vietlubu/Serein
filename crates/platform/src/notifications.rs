@@ -816,7 +816,8 @@ mod tests {
 		assert!(
 			(std::mem::size_of::<Command>()
 				+ TITLE_BYTES
-				+ BODY_BYTES + IMAGE_PATH_BYTES
+				+ BODY_BYTES
+				+ IMAGE_PATH_BYTES
 				+ MAX_SHOWN * std::mem::size_of::<(model::Id, model::Id)>())
 				* QUEUE_ITEMS
 				<= 16 * 1024

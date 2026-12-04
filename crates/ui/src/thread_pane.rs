@@ -863,7 +863,8 @@ impl ThreadPaneUi {
 			thread,
 			&self.draft,
 			interactive
-				&& !ime && !editing
+				&& !ime
+				&& !editing
 				&& (focused
 					|| self.slash.active.is_some()
 					|| self.slash.pointer_interacting(&ctx, thread)),
@@ -926,10 +927,11 @@ impl ThreadPaneUi {
 			timestamp_picker::silent_indicator(ui);
 		}
 		if editing
-			&& !ime && (focused
-			|| editor
-				.as_ref()
-				.is_some_and(|(output, _)| output.response.lost_focus()))
+			&& !ime
+			&& (focused
+				|| editor
+					.as_ref()
+					.is_some_and(|(output, _)| output.response.lost_focus()))
 		{
 			cancel |= ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
 		}
@@ -937,7 +939,8 @@ impl ThreadPaneUi {
 		if application
 			&& (send || slash_run)
 			&& !cancel
-			&& !ime && can_send
+			&& !ime
+			&& can_send
 			&& let Some(active) = &self.slash.active
 		{
 			match state.prepare_application_command_in(
