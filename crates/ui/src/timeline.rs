@@ -9623,6 +9623,10 @@ mod tests {
 		else {
 			panic!("thread requests its starter");
 		};
+		let mut marker = test_support::message(thread.0 + 1, thread);
+		marker.kind = 21;
+		marker.reply_to = Some(thread);
+		state.timeline.insert(marker, false, false).unwrap();
 		let mut starter = test_support::message(thread.0, parent);
 		starter.content = "The message that started it all".into();
 		state.apply(client_core::Envelope {
