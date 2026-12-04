@@ -2113,7 +2113,7 @@ post-menu-context-follow-this-post-to-change-its-notifications = Theo dõi bài 
 # Context: context
 post-menu-context-follow-this-thread-to-change-its-notifications = Theo dõi chủ đề này để thay đổi thông báo của nó.
 # Context: context
-post-menu-context-follow-thread = Theo dõi chủ đề
+post-menu-context-follow-thread = Tham gia chủ đề
 # Context: context
 post-menu-context-loading = Đang tải
 # Context: context
@@ -2145,7 +2145,7 @@ post-menu-context-settings = cài đặt
 # Context: context
 post-menu-context-unfollow-post = Hủy theo dõi bài viết
 # Context: context
-post-menu-context-unfollow-thread = Hủy theo dõi chủ đề
+post-menu-context-unfollow-thread = Rời chủ đề
 # Context: context
 post-menu-context-unlock-post = Mở khóa bài đăng
 # Context: context
@@ -4144,7 +4144,7 @@ timeline-message-actions-mark-unread = Đánh dấu là chưa đọc
 timeline-message-actions-pin-message = Ghim tin nhắn
 # Context: message_actions
 timeline-message-actions-reply = Trả lời
-timeline-message-actions-translate = Dịch (mở trình duyệt)
+timeline-message-actions-translate = Dịch
 # Context: message_actions
 timeline-message-actions-unpin-message = Bỏ ghim tin nhắn
 # Context: message_actions
@@ -5723,3 +5723,5 @@ inbox-reminder-time = Ngày và giờ (YYYY-MM-DD HH:MM)
 inbox-reminder-save = Lưu lời nhắc
 inbox-reminder-invalid = Dùng định dạng YYYY-MM-DD HH:MM.
 inbox-reminder-past = Hãy chọn một thời điểm trong tương lai.
+
+slowmode-immune = Không bị giới hạn bởi chế độ chậm
