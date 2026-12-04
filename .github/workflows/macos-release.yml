@@ -32,9 +32,8 @@ jobs:
         env:
           MACOS_CERTIFICATE_BASE64: ${{ secrets.MACOS_CERTIFICATE_BASE64 }}
           MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
-          MACOS_SIGNING_IDENTITY: ${{ secrets.MACOS_SIGNING_IDENTITY }}
         run: |
-          : "${MACOS_CERTIFICATE_BASE64:?}" "${MACOS_CERTIFICATE_PASSWORD:?}" "${MACOS_SIGNING_IDENTITY:?}"
+          : "${MACOS_CERTIFICATE_BASE64:?}" "${MACOS_CERTIFICATE_PASSWORD:?}"
           keychain="$RUNNER_TEMP/signing.keychain-db"
           password=$(openssl rand -hex 32)
           echo "::add-mask::$password"
@@ -49,9 +48,11 @@ jobs:
           rm "$RUNNER_TEMP/certificate.p12"
           security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
           security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
-          security find-identity -v -p codesigning "$keychain" | grep -qF "\"$MACOS_SIGNING_IDENTITY\"" \
-            || { echo 'MACOS_SIGNING_IDENTITY is not a valid identity in the imported .p12' >&2; exit 1; }
-          echo "SEREIN_SIGNING_IDENTITY=$MACOS_SIGNING_IDENTITY" >> "$GITHUB_ENV"
+          # Sign by the .p12's own SHA-1: no name secret to mistype and nothing masked in GITHUB_ENV.
+          identity=$(security find-identity -v -p codesigning "$keychain" | awk '$1 ~ /\)$/ {print $2}')
+          [ "$(printf '%s\n' "$identity" | grep -c .)" = 1 ] \
+            || { echo 'Expected exactly one valid code-signing identity in the imported .p12' >&2; exit 1; }
+          echo "SEREIN_SIGNING_IDENTITY=$identity" >> "$GITHUB_ENV"
       - name: Package app
         run: cargo xtask package
       # Asset names must match updater.rs `asset_name` and `SHA256SUMS.txt`.
