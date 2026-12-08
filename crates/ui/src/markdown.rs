@@ -894,6 +894,99 @@ fn escape_bare_quotes(input: &str) -> std::borrow::Cow<'_, str> {
 	}
 }
 
+/// Discord nests a list marker indented by two spaces, even under an ordered marker that
+/// takes more than two columns. Shift those items to CommonMark's content column before parsing.
+fn normalize_list_indents(input: &str) -> std::borrow::Cow<'_, str> {
+	if !input.contains("\n  ") {
+		return std::borrow::Cow::Borrowed(input);
+	}
+	struct Item {
+		indent: usize,
+		content: usize,
+		extra: usize,
+	}
+	let mut ancestors: Vec<Item> = Vec::new();
+	let mut last_item_end = 0;
+	let mut insertions = std::collections::BTreeMap::new();
+	// Ask the parser for actual item ranges so code fences, escaped markers and prose
+	// that only looks like a list cannot introduce a new indentation level.
+	for (event, range) in Parser::new_ext(input, Options::ENABLE_STRIKETHROUGH).into_offset_iter() {
+		if !matches!(event, Event::Start(Tag::Item)) {
+			continue;
+		}
+		let start = input[..range.start].rfind('\n').map_or(0, |at| at + 1);
+		if last_item_end < start && !input[last_item_end..start].trim().is_empty() {
+			ancestors.clear();
+		}
+		last_item_end = last_item_end.max(range.end);
+		let mut lines = input[start..range.end].split_inclusive('\n');
+		let first = lines.next().unwrap_or_default();
+		if !first[..range.start - start]
+			.bytes()
+			.all(|byte| byte == b' ')
+		{
+			continue;
+		}
+		let body = first.trim_start_matches(' ');
+		let indent = first.len() - body.len();
+		let marker = body.find([' ', '\t', '\r', '\n']).unwrap_or(body.len());
+		let after = &body[marker..];
+		if after.trim_start_matches(' ').starts_with('\t') {
+			ancestors.clear();
+			continue;
+		}
+		let padding = after.len() - after.trim_start_matches(' ').len();
+		let padding = if (1..=4).contains(&padding) && !after.trim().is_empty() {
+			padding
+		} else {
+			1
+		};
+		let content = indent + marker + padding;
+		while ancestors
+			.last()
+			.is_some_and(|item| indent < item.indent + 2)
+		{
+			ancestors.pop();
+		}
+		let extra = ancestors.last().map_or(0, |parent| {
+			parent.extra + parent.content.saturating_sub(indent)
+		});
+		ancestors.push(Item {
+			indent,
+			content,
+			extra,
+		});
+		if extra > 0 {
+			insertions.insert(start, extra);
+			let mut line_start = start + first.len();
+			for line in lines {
+				// Keep continuation blocks, including fences, at the same relative indentation.
+				if line
+					.as_bytes()
+					.get(..content)
+					.is_some_and(|prefix| prefix.iter().all(|byte| *byte == b' '))
+					&& !line.trim().is_empty()
+				{
+					insertions.insert(line_start, extra);
+				}
+				line_start += line.len();
+			}
+		}
+	}
+	if insertions.is_empty() {
+		return std::borrow::Cow::Borrowed(input);
+	}
+	let mut output = String::with_capacity(input.len() + insertions.values().sum::<usize>());
+	let mut copied = 0;
+	for (at, extra) in insertions {
+		output.push_str(&input[copied..at]);
+		output.extend(std::iter::repeat_n(' ', extra));
+		copied = at;
+	}
+	output.push_str(&input[copied..]);
+	std::borrow::Cow::Owned(output)
+}
+
 /// Everything one message body needs while its spans are laid out, so a quote can lay out its
 /// own nested run without repeating the argument list.
 #[derive(Clone, Copy)]
@@ -1073,6 +1166,7 @@ impl Formatted {
 		// the closing fence on its own line. Only inserted newlines differ from the source.
 		let normalized = normalize_fences(&source[..end]);
 		let normalized = escape_bare_quotes(&normalized);
+		let normalized = normalize_list_indents(&normalized);
 		let input: &str = &normalized;
 		let mut output = Self {
 			spans: Vec::new(),
@@ -1164,6 +1258,13 @@ impl Formatted {
 				style.quote = false;
 			}
 			style.small = subtext;
+			if matches!(event, Event::Start(Tag::List(_)))
+				&& !lists.is_empty()
+				&& !output.line_start()
+			{
+				// A tight list's parent text has no paragraph-end event before the child list.
+				output.push("\n", style);
+			}
 			if matches!(
 				event,
 				Event::Start(
@@ -1198,6 +1299,19 @@ impl Formatted {
 				}
 				after_heading = false;
 				block_end = block_end.max(range.start);
+			}
+			// Tight list items have no paragraph-end event to mark the end of their text.
+			if !lists.is_empty()
+				&& matches!(
+					event,
+					Event::Text(_)
+						| Event::Code(_)
+						| Event::Html(_)
+						| Event::InlineHtml(_)
+						| Event::SoftBreak
+						| Event::HardBreak
+				) {
+				block_end = block_end.max(range.end);
 			}
 			match event {
 				Event::Start(tag) => {
@@ -1234,14 +1348,22 @@ impl Formatted {
 						}
 						Tag::List(start) => lists.push(start),
 						Tag::Item => {
-							let indent = "  ".repeat(lists.len().saturating_sub(1));
+							let depth = lists.len().saturating_sub(1);
+							let indent = "    ".repeat(depth);
 							let marker = match lists.last_mut() {
 								Some(Some(number)) => {
 									let marker = format!("{indent}{number}. ");
 									*number = number.saturating_add(1);
 									marker
 								}
-								_ => format!("{indent}• "),
+								_ => {
+									let bullet = if depth.is_multiple_of(2) {
+										'•'
+									} else {
+										'◦'
+									};
+									format!("{indent}{bullet} ")
+								}
 							};
 							let list_marker = Style {
 								list_marker: true,
@@ -3961,6 +4083,50 @@ mod tests {
 		};
 		assert_eq!(compact_gaps("## Summary\n\n- First item"), 1);
 		assert_eq!(compact_gaps("**Bold intro**\n\n- First item"), 0);
+	}
+
+	#[test]
+	fn two_space_child_lists_keep_their_depth_and_parent_numbering() {
+		let parsed = super::Formatted::parse(concat!(
+			"Checklist\n1. First case\n",
+			"  - Child with `code`\n",
+			"    - Grandchild\n",
+			"  - Another child\n",
+			"1. Next case\n",
+			"  - **Bold child**\n",
+			"1. Last case",
+		));
+		let text: String = parsed.spans.iter().map(|(text, _)| text.as_str()).collect();
+		assert_eq!(
+			text,
+			"Checklist\n1. First case\n    ◦ Child with code\n        • Grandchild\n    ◦ Another child\n2. Next case\n    ◦ Bold child\n3. Last case"
+		);
+		assert!(
+			parsed
+				.spans
+				.iter()
+				.any(|(text, style)| text == "code" && style.code)
+		);
+	}
+
+	#[test]
+	fn list_indent_normalization_keeps_code_and_separate_lists_intact() {
+		let source =
+			"```text\n1. Example\n  - literal\n```\n\n1. Parent\n\nAfter the list.\n\n  - New list";
+		assert_eq!(super::normalize_list_indents(source), source);
+		let parsed = super::Formatted::parse(
+			"10. Parent\n  - Child\n    ```text\n    literal\n    ```\n11. Sibling",
+		);
+		assert_eq!(parsed.blocks[0].code, "literal");
+		assert_eq!(
+			parsed
+				.spans
+				.iter()
+				.filter(|(_, style)| style.list_marker)
+				.map(|(text, _)| text.as_str())
+				.collect::<Vec<_>>(),
+			["10. ", "    ◦ ", "11. "]
+		);
 	}
 
 	#[test]
