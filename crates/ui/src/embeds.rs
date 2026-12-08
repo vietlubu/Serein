@@ -939,7 +939,6 @@ pub fn show(
 						Some(url),
 						opening,
 						false,
-						None,
 					);
 				}
 				if group.iter().any(|e| e.limited) {
@@ -996,7 +995,6 @@ pub fn show(
 						Some(url),
 						opening,
 						false,
-						None,
 					);
 				}
 				ui.add_space(6.0);
@@ -1063,7 +1061,6 @@ pub fn show(
 											provider.url.as_deref(),
 											opening,
 											false,
-											None,
 										);
 										gap = 4.0;
 									}
@@ -1111,7 +1108,6 @@ pub fn show(
 											card_surface,
 											(images, demo, &state.guilds, &source),
 											false,
-											None,
 										);
 									}
 								});
@@ -1188,7 +1184,6 @@ pub fn show(
 												card_surface,
 												(images, demo, &state.guilds, &source),
 												false,
-												None,
 											);
 										});
 									}
@@ -1262,7 +1257,6 @@ pub fn show(
 									}),
 									opening,
 									false,
-									None,
 								);
 							}
 							// One footer line, as on Discord: icon, text, then " • " and the
@@ -1341,7 +1335,6 @@ pub fn show(
 									Some(url),
 									opening,
 									false,
-									None,
 								);
 							}
 							if group.iter().any(|e| e.limited) {
@@ -1609,6 +1602,7 @@ mod tests {
 						&state,
 						crate::design::MessageCardSurface::Conversation,
 						true,
+						None,
 					);
 				},
 			)
