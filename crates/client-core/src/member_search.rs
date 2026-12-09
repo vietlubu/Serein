@@ -51,12 +51,43 @@ impl State {
 				.thread_pane()
 				.is_some_and(|pane| pane.thread == channel)
 	}
+	/// Limit forward-note lookups to the active source and its chosen writable destination.
+	pub fn set_forward_mention_target(&mut self, message: Id, target: Option<Id>) {
+		let next = target
+			.filter(|target| self.can_forward(message) && self.can_compose(*target))
+			.map(|target| (self.generation, message, target));
+		if self.forward_mention_target != next {
+			if let Some((_, _, old)) = self.forward_mention_target
+				&& self.member_search[0]
+					.request
+					.as_ref()
+					.is_some_and(|r| r.channel == old)
+			{
+				self.member_search[0] = View::default();
+			}
+			self.forward_mention_target = next;
+		}
+	}
+
+	fn searches_in(&self, channel: Id, slot: usize) -> bool {
+		self.composes_in(channel)
+			|| slot == 0
+				&& self
+					.forward_mention_target
+					.is_some_and(|(generation, message, target)| {
+						generation == self.generation
+							&& target == channel
+							&& self.can_forward(message)
+							&& self.can_compose(channel)
+					})
+	}
+
 	pub fn search_members(&mut self, channel: Id, query: &str, slot: usize) -> Option<Command> {
 		let guild = self.channel(channel)?.guild?;
 		if slot != 0
 			|| !self.gateway_connected
 			|| !self.can_view(channel)
-			|| !self.composes_in(channel)
+			|| !self.searches_in(channel, slot)
 		{
 			return None;
 		}
@@ -132,7 +163,7 @@ impl State {
 		result: Result<Vec<Member>, Failure>,
 	) {
 		if !request.valid()
-			|| !self.composes_in(request.channel)
+			|| !self.searches_in(request.channel, request.slot)
 			|| !self.gateway_connected
 			|| !self.can_view(request.channel)
 			|| self.channel(request.channel).and_then(|c| c.guild) != Some(request.guild)

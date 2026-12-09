@@ -1004,6 +1004,8 @@ pub struct State {
 	/// Lowest member-search nonce that may reconcile a nickname block: lookups issued
 	/// before an unconfirmed write cannot clear it.
 	pub nickname_reconcile_after: u64,
+	#[doc(hidden)]
+	pub forward_mention_target: Option<(u64, Id, Id)>,
 	pub direct_presences: Vec<MemberPresence>,
 	pub local_activities: Vec<model::RichActivity>,
 	#[doc(hidden)]
@@ -1272,6 +1274,7 @@ impl Default for State {
 			member_search: Default::default(),
 			member_search_nonce: 0,
 			nickname_reconcile_after: 0,
+			forward_mention_target: None,
 			game_mentions: Default::default(),
 			direct_presences: vec![],
 			local_activities: Default::default(),
