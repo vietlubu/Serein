@@ -235,6 +235,43 @@ impl Default for VoiceGain {
 	}
 }
 
+/// An attachment batch can belong to a message composer or to an uncreated thread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AttachmentScope {
+	Channel(Id),
+	ThreadCreate(Id),
+}
+
+impl AttachmentScope {
+	pub fn channel(self) -> Id {
+		match self {
+			Self::Channel(id) | Self::ThreadCreate(id) => id,
+		}
+	}
+
+	pub fn can_attach(self, state: &State) -> bool {
+		match self {
+			Self::Channel(id) => state.can_attach_to(id) || state.can_attach_post(id),
+			Self::ThreadCreate(id) => {
+				state.gateway_connected
+					&& state.can_create_thread(id)
+					&& state.permission(
+						id,
+						model::permissions::ATTACH_FILES
+							| model::permissions::SEND_MESSAGES_IN_THREADS,
+					) == Some(true)
+			}
+		}
+	}
+}
+
+pub struct ThreadOpening {
+	pub parent: Id,
+	pub thread: Id,
+	pub content: String,
+	pub has_files: bool,
+}
+
 pub struct AttachmentPaste {
 	pub channel: Id,
 	pub target: egui::Id,
@@ -581,11 +618,15 @@ pub struct MessagingUi {
 	reply_author: Option<(Id, String)>,
 	pub attachment: Option<(String, u64)>,
 	/// Conversation whose staged files and previews the desktop supplied for this frame.
-	pub attachment_channel: Option<Id>,
+	pub attachment_scope: Option<AttachmentScope>,
+	pub parked_thread_creation_files: Vec<Id>,
+	pub thread_opening: Option<ThreadOpening>,
 	pub parked_attachment_channels: Vec<Id>,
 	/// Last composer that asked to stage files, reset when it leaves view.
 	attachment_target: Option<Id>,
 	thread_pane_rect: Option<(Id, egui::Rect)>,
+	thread_creation_rect: Option<(Id, egui::Rect)>,
+	thread_creation_target: Option<Id>,
 	pub attachment_files: Vec<(String, u64)>,
 	pub remove_attachment_index: Option<usize>,
 	/// Downscaled pixels per selected file (`None` for non-images), produced off the render thread.
@@ -602,7 +643,7 @@ pub struct MessagingUi {
 	attachment_view_file: Option<(String, u64, Option<u64>)>,
 	pub attachment_view_image: Option<(usize, Option<std::sync::Arc<egui::ColorImage>>)>,
 	/// Conversation the open viewer belongs to, so switching leaves it behind.
-	attachment_view_scope: Option<(u64, Option<Id>)>,
+	attachment_view_scope: Option<(u64, Option<AttachmentScope>)>,
 	/// GPU copy of the full-size decode above.
 	attachment_view_texture: Option<(usize, egui::TextureHandle)>,
 	pub attach_requested: bool,
@@ -1232,36 +1273,119 @@ impl MessagingUi {
 			self.attachment_files.clone()
 		}
 	}
-	/// Choose the thread for a drop over its pane, otherwise use the focused composer.
-	pub fn attachment_target(&self, state: &State, drop_at: Option<egui::Pos2>) -> Option<Id> {
+	fn show_thread_creation(&self, state: &State) -> bool {
+		self.thread_create.is_open(state) && state.thread_pane().is_none()
+	}
+
+	pub fn thread_creation_draft(&self, state: &State, parent: Id) -> Option<&str> {
+		self.thread_create.draft(state, parent)
+	}
+
+	pub fn thread_creation_paste_visible(&self, state: &State, channel: Id) -> bool {
+		self.show_thread_creation(state)
+			&& state.selected == Some(channel)
+			&& self.thread_create.can_stage(state, channel)
+	}
+
+	pub fn attachment_paste_scope(channel: Id, target: egui::Id) -> AttachmentScope {
+		if target == thread_create::ThreadCreateUi::input_id(channel) {
+			AttachmentScope::ThreadCreate(channel)
+		} else {
+			AttachmentScope::Channel(channel)
+		}
+	}
+
+	pub fn can_stage_in(&self, state: &State, scope: AttachmentScope) -> bool {
+		scope.can_attach(state)
+			&& match scope {
+				AttachmentScope::Channel(channel) => state.showing(channel),
+				AttachmentScope::ThreadCreate(parent) => {
+					self.show_thread_creation(state)
+						&& state.selected == Some(parent)
+						&& self.thread_create.can_stage(state, parent)
+				}
+			}
+	}
+
+	pub fn keep_attachment_scope(&self, state: &State, scope: AttachmentScope) -> bool {
+		match scope {
+			AttachmentScope::Channel(channel) => state.can_view(channel),
+			AttachmentScope::ThreadCreate(parent) => {
+				state.can_create_thread(parent)
+					&& self.thread_creation_draft(state, parent).is_some()
+			}
+		}
+	}
+
+	pub fn restore_thread_opening(&mut self, state: &mut State, thread: Id, content: String) {
+		if state
+			.thread_pane()
+			.is_some_and(|pane| pane.thread == thread)
+		{
+			self.thread_pane.restore_opening(thread, content);
+		} else if !content.is_empty() {
+			state.drafts.entry(thread).or_insert(content);
+		}
+	}
+
+	/// Choose the hovered pane for a drop, otherwise use the focused composer.
+	pub fn attachment_target(
+		&self,
+		state: &State,
+		drop_at: Option<egui::Pos2>,
+	) -> Option<AttachmentScope> {
 		let pane = self
 			.thread_pane_rect
 			.filter(|(thread, _)| state.showing(*thread));
-		if let Some(pos) = drop_at {
-			return pane
-				.filter(|(_, rect)| rect.contains(pos))
-				.map(|(thread, _)| thread)
-				.or(state.selected);
+		if self.show_thread_creation(state) {
+			if let Some((channel, _)) = self.thread_creation_rect.filter(|(channel, rect)| {
+				Some(*channel) == state.selected
+					&& drop_at.map_or(self.thread_creation_target == Some(*channel), |pos| {
+						rect.contains(pos)
+					})
+					&& self.thread_create.is_new_draft_open(state, *channel)
+			}) {
+				return Some(AttachmentScope::ThreadCreate(channel));
+			}
 		}
-		self.attachment_target
-			.filter(|target| pane.is_some_and(|(thread, _)| *target == thread))
+		let thread = pane.filter(|(thread, rect)| {
+			drop_at.map_or(self.attachment_target == Some(*thread), |pos| {
+				rect.contains(pos)
+			})
+		});
+		thread
+			.map(|(thread, _)| thread)
 			.or(state.selected)
+			.map(AttachmentScope::Channel)
+	}
+
+	fn staged_attachment_scope(&self, state: &State) -> Option<AttachmentScope> {
+		self.attachment_scope
+			.or(state.selected.map(AttachmentScope::Channel))
 	}
 
 	fn has_staged_files(&self, state: &State, channel: Id) -> bool {
-		self.attachment_channel.or(state.selected) == Some(channel)
+		self.staged_attachment_scope(state) == Some(AttachmentScope::Channel(channel))
 			&& (self.attachment.is_some() || self.attachment_loading != 0)
 	}
 
 	fn can_stage_files(&self, state: &State, channel: Id) -> bool {
-		let here = self.attachment_channel.or(state.selected) == Some(channel);
 		state.can_attach_to(channel)
-			&& !self.attach_busy
-			&& (if here {
+			&& self.has_attachment_space(state, AttachmentScope::Channel(channel))
+	}
+
+	fn can_stage_thread_files(&self, state: &State, channel: Id) -> bool {
+		let scope = AttachmentScope::ThreadCreate(channel);
+		scope.can_attach(state) && self.has_attachment_space(state, scope)
+	}
+
+	fn has_attachment_space(&self, state: &State, scope: AttachmentScope) -> bool {
+		!self.attach_busy
+			&& if self.staged_attachment_scope(state) == Some(scope) {
 				self.attachment_files.len() + self.attachment_loading < client_core::MAX_ATTACHMENTS
 			} else {
 				!self.upload_busy
-			})
+			}
 	}
 
 	fn toggle_attachment_spoiler(&mut self, index: usize, file_count: usize) {
@@ -1305,7 +1429,7 @@ impl MessagingUi {
 	pub fn validate_attachment_view(&mut self, state: &State) {
 		let valid = self.attachment_view_open.is_some_and(|index| {
 			self.attachment_view_scope
-				== Some((state.generation, self.attachment_channel.or(state.selected)))
+				== Some((state.generation, self.staged_attachment_scope(state)))
 				&& self
 					.selected_files()
 					.get(index)
@@ -4316,8 +4440,10 @@ impl MessagingUi {
 		}
 		let focus_edit =
 			keyboard_enabled && editing_key.is_some() && self.composer_edit != editing_key;
+		let creation_open = self.show_thread_creation(state);
+		let switched = std::mem::take(&mut self.focus_switched_composer);
 		let focus_composer = keyboard_enabled
-			&& (std::mem::take(&mut self.focus_switched_composer)
+			&& ((switched && !creation_open)
 				|| (self.composer_edit != editing_key
 					&& (editing_here || self.composer_edit.is_some_and(|(c, _)| c == channel))));
 		if self.composer_edit != editing_key {
@@ -4537,6 +4663,7 @@ impl MessagingUi {
 		// Typing while nothing has keyboard focus starts writing in the composer, like Discord.
 		// Focus moves before the editor runs this frame, so it also receives the typed text.
 		let typed = keyboard_enabled
+			&& !creation_open
 			&& !egui::Popup::is_any_open(ctx)
 			&& ctx.memory(|m| m.focused().is_none())
 			&& ctx.input(|i| {
@@ -5108,6 +5235,7 @@ impl MessagingUi {
                         }
                         let edit = output.response;
                         if edit.has_focus() && !self.attach_requested {
+                            self.thread_creation_target = None;
                             self.attachment_target = Some(channel);
                         }
                         if !editing_here && !edit.changed() && !mention_changed
@@ -5272,6 +5400,7 @@ impl MessagingUi {
 			can_attach && self.interface_tweak_on(extensions::InterfaceTweak::DirectUploadButton);
 		let pointer_upload = direct && attach.clicked_by(egui::PointerButton::Primary);
 		if pointer_upload {
+			self.thread_creation_target = None;
 			self.attachment_target = Some(channel);
 			self.attach_requested = true;
 		}
@@ -5305,6 +5434,7 @@ impl MessagingUi {
 					)
 					.clicked()
 				{
+					self.thread_creation_target = None;
 					self.attachment_target = Some(channel);
 					self.attach_requested = true;
 					ui.close();
@@ -5377,7 +5507,7 @@ impl MessagingUi {
 										self.attachment_view_open = Some(index);
 										self.attachment_view_scope = Some((
 											state.generation,
-											self.attachment_channel.or(state.selected),
+											self.staged_attachment_scope(state),
 										));
 									}
 									attachments::PendingAction::ToggleSpoiler => {
@@ -6356,8 +6486,12 @@ impl MessagingUi {
 		);
 		self.search.extension_actions = self.extensions.message_actions();
 		// A thread draft takes the right pane at any width, over search, members and a peek.
-		let creating = self.thread_create.is_open() && !selected_voice;
-		let search_open = !creating
+		let creating = self.show_thread_creation(state) && !selected_voice;
+		if !creating {
+			self.thread_create.hide();
+			self.thread_creation_target = None;
+		}
+		let search_open = !self.thread_create.is_open(state)
 			&& self.search.results_visible(state)
 			&& state.selected.is_some()
 			&& !selected_voice;
@@ -6423,6 +6557,7 @@ impl MessagingUi {
 				});
 		}
 		self.thread_pane_rect = None;
+		self.thread_creation_rect = None;
 		if thread_pane_open {
 			let pane_max = self.prepare_thread_pane(ui);
 			let pane = if wide_members {
@@ -6443,23 +6578,18 @@ impl MessagingUi {
 				.frame(egui::Frame::new().fill(design::window_palette(ui).chat))
 				.show(ui, |ui| {
 					if creating {
-						self.thread_create.show(
-							ui,
-							state,
-							&mut commands,
-							&self.keybinds,
-							&mut self.avatars,
-							&mut self.profile,
-							&mut self.timeline,
-							self.hide_nitro_emojis,
-						);
+						let mut editor = std::mem::take(&mut self.thread_create);
+						editor.show(ui, state, &mut commands, self);
+						self.thread_create = editor;
 					} else {
 						let mut thread_pane = std::mem::take(&mut self.thread_pane);
 						thread_pane.show(ui, state, &mut commands, self);
 						self.thread_pane = thread_pane;
 					}
 				});
-			if !creating && let Some(thread) = state.thread_pane() {
+			if creating && let Some(channel) = state.selected {
+				self.thread_creation_rect = Some((channel, pane.response.rect));
+			} else if let Some(thread) = state.thread_pane() {
 				self.thread_pane_rect = Some((thread.thread, pane.response.rect));
 			}
 			if let Some(target) = self.thread_pane.deleting.take() {
@@ -7282,7 +7412,8 @@ impl MessagingUi {
 				.get(message)
 				.map(|m| thread_create::starter_name(ui, state, m))
 				.unwrap_or_default();
-			self.thread_create.open(channel, Some(message), name);
+			state.close_thread_pane();
+			self.thread_create.open(state, channel, Some(message), name);
 		}
 		// A thread shows the message it hangs off; read it lazily like other per-channel data.
 		if let Some(command) = state.request_thread_starter() {
@@ -7298,11 +7429,14 @@ impl MessagingUi {
 			// The editor replaces the Threads dialog instead of stacking on it.
 			commands.push(state.clear_archives());
 			state.clear_channel_action_result(channel);
-			self.thread_create.open(channel, None, String::new());
+			state.close_thread_pane();
+			self.thread_create.open(state, channel, None, String::new());
 		}
-		if let Some(thread) = self.thread_create.poll(state, &mut commands) {
-			// A message-started thread shares its starter's id; others have no starter row to show.
-			self.timeline.thread_open = Some((thread, thread));
+		if let Some(opening) = self.thread_create.poll(state) {
+			if state.selected == Some(opening.parent) && state.thread_pane().is_none() {
+				self.timeline.thread_open = Some((opening.thread, opening.thread));
+			}
+			self.thread_opening = Some(opening);
 		}
 		self.new_message
 			.show(&ctx, state, &mut self.avatars, &mut commands);
@@ -9861,7 +9995,10 @@ mod composer_tests {
 		view.search.open = true;
 		view.preview_attachment("synthetic.png", 1024, None);
 		view.attachment_view_file = Some(("synthetic.png".into(), 1024, None));
-		view.attachment_view_scope = Some((state.generation, state.selected));
+		view.attachment_view_scope = Some((
+			state.generation,
+			state.selected.map(AttachmentScope::Channel),
+		));
 		view.attachment_view_open = Some(0);
 		for _ in 0..3 {
 			frame(&mut view, &mut state, vec![]);

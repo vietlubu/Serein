@@ -327,6 +327,7 @@ pub struct Actions {
 	/// updates that invalidate the rest of the details, including the echo of a rename.
 	post_owner: Option<(Id, Id)>,
 	status: Option<(Id, &'static str, bool)>,
+	created_thread: Option<(Id, u64, Id)>,
 	reference_names: Vec<(Id, Box<str>)>,
 }
 impl Actions {
@@ -636,6 +637,12 @@ impl State {
 		self.channel_actions
 			.status
 			.is_some_and(|(id, _, success)| id == channel && success)
+	}
+	pub fn take_created_thread(&mut self, parent: Id, request: u64) -> Option<Id> {
+		self.channel_actions
+			.created_thread
+			.take_if(|(channel, sequence, _)| (*channel, *sequence) == (parent, request))
+			.map(|(_, _, thread)| thread)
 	}
 	pub fn clear_channel_action_result(&mut self, channel: Id) {
 		if self
@@ -1202,6 +1209,11 @@ impl State {
 							generation: self.generation,
 							event: crate::Event::ChannelCreated(*updated),
 						});
+					}
+					if matches!(action, Action::CreateThread { .. })
+						&& self.channel(target).is_some()
+					{
+						self.channel_actions.created_thread = Some((channel, request, target));
 					}
 					if reference {
 						if self.channel(target).is_none() {
@@ -2367,6 +2379,10 @@ mod tests {
 			private: false,
 		};
 		let command = state.request_channel_action(Id(3), action).unwrap();
+		let Command::ChannelAction { request, .. } = &command else {
+			unreachable!()
+		};
+		let request = *request;
 		let mut existing = state.channels[0].clone();
 		existing.id = Id(42);
 		existing.parent_id = Some(Id(3));
@@ -2380,6 +2396,8 @@ mod tests {
 				permissions: None,
 			}),
 		);
+		assert!(state.take_created_thread(Id(3), request + 1).is_none());
+		assert_eq!(state.take_created_thread(Id(3), request), Some(Id(42)));
 		assert!(state.channel(Id(42)).is_some());
 		assert!(state.channel_action_succeeded(Id(3)));
 		assert_eq!(
