@@ -1583,6 +1583,15 @@ fn attachment_send_allowed(state: &State, channel: model::Id) -> bool {
 		&& state.auth == AuthState::Authenticated
 		&& state.gateway_connected
 }
+/// Sending has already been authorized. Continuing it depends on its destination's permissions.
+fn attachment_upload_permissions_allowed(state: &State, scope: ui::AttachmentScope) -> bool {
+	let channel = scope.channel();
+	state.auth == AuthState::Authenticated
+		&& (state.can_compose(channel)
+			&& state.permission(channel, model::permissions::ATTACH_FILES) == Some(true)
+			|| state.can_attach_post(channel))
+}
+
 fn confirmed_recovery_channel(state: &State, event: &Event) -> Option<model::Id> {
 	let (message, nonce) = match event {
 		Event::SendResult {
@@ -7630,8 +7639,13 @@ impl eframe::App for Desktop {
 			}
 			self.clipboard = None;
 		}
+		self.uploads.revalidate_upload(
+			state.generation,
+			state.user.is_some() && state.gateway_connected,
+			|scope| attachment_upload_permissions_allowed(state, scope),
+		);
 		if !can_attach {
-			self.uploads.cancel();
+			self.uploads.cancel_selection();
 		}
 		self.uploads.poll(
 			state.generation,
@@ -9179,5 +9193,54 @@ mod tests {
 				ids: vec![model::Id(1000)]
 			}
 		));
+	}
+}
+
+#[cfg(test)]
+mod upload_navigation_tests {
+	use super::*;
+
+	#[test]
+	fn sent_upload_permissions_survive_navigation_and_reject_revocation() {
+		let mut state = test_support::demo_state();
+		state.auth = AuthState::Authenticated;
+		state.gateway_connected = true;
+		let source = state.selected.unwrap();
+		let scope = ui::AttachmentScope::Channel(source);
+		assert!(attachment_upload_permissions_allowed(&state, scope));
+		let other = state
+			.channels
+			.iter()
+			.find(|c| c.id != source && c.kind == 0 && state.can_view(c.id))
+			.unwrap()
+			.id;
+		state.select(other);
+		assert!(!state.showing(source));
+		assert!(!state.can_attach_to(source));
+		assert!(attachment_upload_permissions_allowed(&state, scope));
+		let mut forum = state.channel(source).unwrap().clone();
+		forum.id = model::Id(88060);
+		forum.kind = 15;
+		let mut permission = state.permissions.channels[&source].clone();
+		permission.id = forum.id;
+		state.permissions.channels.insert(forum.id, permission);
+		state.channels.push(forum.clone());
+		state.invalidate_navigation();
+		assert!(!state.can_compose(forum.id));
+		assert!(state.can_attach_post(forum.id));
+		assert!(attachment_upload_permissions_allowed(
+			&state,
+			ui::AttachmentScope::Channel(forum.id)
+		));
+
+		let channel = state.permissions.channels.get_mut(&source).unwrap();
+		channel.overwrites = Some(vec![model::permissions::Overwrite {
+			id: channel.guild,
+			kind: 0,
+			allow: 0,
+			deny: model::permissions::ATTACH_FILES,
+		}]);
+		state.permissions = state.permissions.clone();
+		assert!(!attachment_upload_permissions_allowed(&state, scope));
 	}
 }
