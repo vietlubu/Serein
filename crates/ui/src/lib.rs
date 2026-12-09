@@ -1337,16 +1337,15 @@ impl MessagingUi {
 		let pane = self
 			.thread_pane_rect
 			.filter(|(thread, _)| state.showing(*thread));
-		if self.show_thread_creation(state) {
-			if let Some((channel, _)) = self.thread_creation_rect.filter(|(channel, rect)| {
+		if self.show_thread_creation(state)
+			&& let Some((channel, _)) = self.thread_creation_rect.filter(|(channel, rect)| {
 				Some(*channel) == state.selected
 					&& drop_at.map_or(self.thread_creation_target == Some(*channel), |pos| {
 						rect.contains(pos)
 					})
 					&& self.thread_create.is_new_draft_open(state, *channel)
 			}) {
-				return Some(AttachmentScope::ThreadCreate(channel));
-			}
+			return Some(AttachmentScope::ThreadCreate(channel));
 		}
 		let thread = pane.filter(|(thread, rect)| {
 			drop_at.map_or(self.attachment_target == Some(*thread), |pos| {
