@@ -1,7 +1,7 @@
-//! One bounded "start a thread" request at a time, drafted in the right-hand thread pane.
+//! Bounded per-channel thread drafts in the right-hand pane.
 use crate::{
-	avatars::Avatars, composer_text, design, formatting, i18n::translate, icons, markdown,
-	mentions, profiles::ProfileSession, timeline::TimelineView, timestamp_picker,
+	AttachmentScope, MessagingUi, composer_text, design, formatting, i18n::translate, icons,
+	markdown, mentions, timestamp_picker,
 };
 use client_core::{Command, State, channel_actions::Action};
 use model::Id;
@@ -17,7 +17,8 @@ struct Request {
 	/// Optional opening message sent into the new thread once it opens.
 	content: String,
 	revealed: u32,
-	submitted: bool,
+	submitted: Option<(u64, bool)>,
+	open: bool,
 	/// Moves keyboard focus to the opening-message composer on the next frame.
 	focus: bool,
 }
@@ -32,10 +33,10 @@ impl Request {
 		}
 	}
 
-	fn valid_with_name(&self, name: &str, limit: usize) -> bool {
+	fn valid_with_name(&self, name: &str, limit: usize, files: bool) -> bool {
 		client_core::channel_actions::valid_name(name)
-			&& (self.content.trim().is_empty()
-				|| model::message_options::valid(&self.content, limit, false))
+			&& ((self.content.trim().is_empty() && !files)
+				|| model::message_options::valid(&self.content, limit, files))
 	}
 }
 
@@ -106,103 +107,149 @@ fn resolved_name(
 
 #[derive(Default)]
 pub(crate) struct ThreadCreateUi {
-	request: Option<Request>,
+	requests: Vec<Request>,
 	generation: u64,
+	shown: Option<Id>,
 	composer: Composer,
 	formats: markdown::FormatCache,
 }
 
 impl ThreadCreateUi {
-	/// Opens the editor for `channel`, optionally starting from one of its messages.
-	pub fn open(&mut self, channel: Id, message: Option<Id>, name: String) {
-		self.composer = Composer::default();
-		self.formats = markdown::FormatCache::default();
-		self.request = Some(Request {
-			channel,
-			message,
-			name: name.chars().take(100).collect(),
-			private: false,
-			content: String::new(),
-			revealed: 0,
-			submitted: false,
-			focus: true,
+	fn sync(&mut self, state: &State) {
+		if self.generation != state.generation {
+			*self = Self {
+				generation: state.generation,
+				..Self::default()
+			};
+		}
+		self.requests.retain(|r| {
+			r.submitted.is_some()
+				|| (state.can_create_thread(r.channel)
+					&& (r.message.is_none() || state.selected == Some(r.channel)))
 		});
 	}
-	pub fn is_open(&self) -> bool {
-		self.request.is_some()
+
+	pub fn open(&mut self, state: &State, channel: Id, message: Option<Id>, name: String) {
+		self.sync(state);
+		if self
+			.requests
+			.iter()
+			.any(|r| r.channel == channel && r.submitted.is_some())
+		{
+			return;
+		}
+		for draft in self.requests.iter_mut().filter(|r| r.channel == channel) {
+			draft.open = false;
+		}
+		let existing = self
+			.requests
+			.iter()
+			.position(|r| r.channel == channel && r.message == message);
+		let mut request = existing
+			.map(|index| self.requests.remove(index))
+			.filter(|_| message.is_none())
+			.unwrap_or_else(|| Request {
+				channel,
+				message,
+				name: name.chars().take(100).collect(),
+				private: false,
+				content: String::new(),
+				revealed: 0,
+				submitted: None,
+				open: true,
+				focus: true,
+			});
+		request.open = true;
+		request.focus = true;
+		if self.requests.len() >= 32
+			&& let Some(index) = self.requests.iter().position(|r| r.submitted.is_none())
+		{
+			self.requests.remove(index);
+		}
+		self.requests.push(request);
+		self.composer = Composer::default();
+		self.formats = markdown::FormatCache::default();
 	}
-	/// Drops stale drafts and, once the thread exists, sends the opening message and returns its id.
-	pub fn poll(&mut self, state: &mut State, commands: &mut Vec<Command>) -> Option<Id> {
-		if self.generation != state.generation {
-			self.generation = state.generation;
-			self.request = None;
-			return None;
-		}
-		let request = self.request.as_mut()?;
-		let channel = request.channel;
-		if !state.can_create_thread(channel) && !request.submitted {
-			self.request = None;
-			return None;
-		}
-		// Leaving the channel abandons an unsent draft, like Discord.
-		if !request.submitted && state.selected != Some(channel) {
-			self.request = None;
-			return None;
-		}
-		if request.submitted && state.channel_action_succeeded(channel) {
-			// The reducer admitted the new thread; the caller peeks it like a thread card.
-			let name = request.name.trim().to_owned();
-			let created = state
-				.channels
+
+	pub fn hide(&mut self) {
+		self.shown = None;
+	}
+
+	pub fn is_open(&self, state: &State) -> bool {
+		self.generation == state.generation
+			&& self
+				.requests
 				.iter()
-				.filter(|c| {
-					c.parent_id == Some(channel)
-						&& matches!(c.kind, 10..=12)
-						&& if let Some(m) = request.message {
-							c.id == m
-						} else {
-							c.name.trim() == name
-						}
-				})
-				.map(|c| c.id)
-				.max();
-			let content = std::mem::take(&mut request.content);
-			self.request = None;
-			if let Some(id) = created
-				&& !content.trim().is_empty()
-			{
-				match state.prepare_text_send_to(id, &content) {
-					Some(command) => commands.push(command),
-					// Keep the opening draft if the new thread cannot send it yet.
-					None => {
-						state.drafts.insert(id, content);
-					}
-				}
-			}
-			return created;
+				.any(|r| r.open && Some(r.channel) == state.selected)
+	}
+
+	pub fn draft(&self, state: &State, channel: Id) -> Option<&str> {
+		(self.generation == state.generation).then_some(())?;
+		self.requests
+			.iter()
+			.find(|r| r.channel == channel && r.message.is_none())
+			.map(|r| r.content.as_str())
+	}
+
+	pub fn is_new_draft_open(&self, state: &State, channel: Id) -> bool {
+		self.generation == state.generation
+			&& self
+				.requests
+				.iter()
+				.any(|r| r.channel == channel && r.message.is_none() && r.open)
+	}
+
+	pub fn can_stage(&self, state: &State, channel: Id) -> bool {
+		self.generation == state.generation
+			&& self.requests.iter().any(|r| {
+				r.channel == channel && r.message.is_none() && r.open && r.submitted.is_none()
+			})
+	}
+
+	pub fn input_id(channel: Id) -> egui::Id {
+		egui::Id::unique(("thread-create-input", channel))
+	}
+
+	pub fn poll(&mut self, state: &mut State) -> Option<crate::ThreadOpening> {
+		self.sync(state);
+		let index = self.requests.iter().position(|r| r.submitted.is_some())?;
+		let draft = &mut self.requests[index];
+		let (request, has_files) = draft.submitted?;
+		if let Some(thread) = state.take_created_thread(draft.channel, request) {
+			let draft = self.requests.remove(index);
+			return Some(crate::ThreadOpening {
+				parent: draft.channel,
+				thread,
+				content: draft.content,
+				has_files,
+			});
 		}
-		if request.submitted && !state.channel_action_pending() {
-			request.submitted = false;
+		if !state.channel_action_pending() {
+			draft.submitted = None;
 		}
 		None
 	}
 	/// Draws the draft inside the right panel: header, bottom-aligned form and opening composer.
-	#[allow(clippy::too_many_arguments)]
 	pub fn show(
 		&mut self,
 		ui: &mut egui::Ui,
 		state: &mut State,
 		commands: &mut Vec<Command>,
-		keybinds: &model::Keybinds,
-		avatars: &mut Avatars,
-		profile: &mut ProfileSession,
-		timeline: &mut TimelineView,
-		hide_nitro_emojis: bool,
+		host: &mut MessagingUi,
 	) {
-		let Some(request) = self.request.as_mut() else {
+		let Some(index) = self
+			.requests
+			.iter()
+			.position(|r| r.open && Some(r.channel) == state.selected)
+		else {
 			return;
 		};
+		let request = &mut self.requests[index];
 		let channel = request.channel;
+		if self.shown.replace(channel) != Some(channel) {
+			self.composer = Composer::default();
+			request.focus = true;
+		}
 		let colors = design::palette(ui);
 		let mut close = false;
 		egui::Panel::top("thread-create-header")
@@ -234,13 +281,27 @@ impl ThreadCreateUi {
 					});
 				});
 			});
-		self.composer.mentions.hide_nitro_emojis = hide_nitro_emojis;
-		let ready = !request.submitted
+		self.composer.mentions.hide_nitro_emojis = host.hide_nitro_emojis;
+		let ready = request.submitted.is_none()
 			&& !state.channel_action_pending()
 			&& (state.demo || state.gateway_connected);
+		let scope = AttachmentScope::ThreadCreate(channel);
+		let staged =
+			request.message.is_none() && host.staged_attachment_scope(state) == Some(scope);
+		let files = staged && !host.selected_files().is_empty();
+		let ready = ready
+			&& (request.message.is_some()
+				|| (!host.upload_busy
+					&& (!files
+						|| (scope.can_attach(state)
+							&& host
+								.selected_files()
+								.iter()
+								.all(|(_, bytes)| *bytes <= state.upload_limit())))
+					&& (staged || !host.parked_thread_creation_files.contains(&channel))));
 		let submit = self
 			.composer
-			.show(ui, state, commands, avatars, keybinds, request, ready);
+			.show(ui, state, commands, host, request, ready, staged, files);
 		crate::thread_pane::bottom_scroll(ui, egui::Id::unique(("thread-create", channel)), |ui| {
 			ui.add_space(16.0);
 			egui::Frame::new()
@@ -292,17 +353,17 @@ impl ThreadCreateUi {
 							.get(message.id, &crate::i18n::message_text(message))
 							.show_references(
 								ui,
-								&mut timeline.opening,
+								&mut host.timeline.opening,
 								&message.mentions,
 								Some(&mentions::MentionSource { state, channel }),
-								profile,
+								&mut host.profile,
 								(
 									&state.channels,
-									&mut timeline.channel_reference,
+									&mut host.timeline.channel_reference,
 									&state.guilds,
 									mentions::known_roles(state, channel),
 								),
-								(avatars, state.demo, &mut request.revealed),
+								(&mut host.avatars, state.demo, &mut request.revealed),
 								&mut surface,
 								design::MessageCardSurface::Opaque,
 							);
@@ -318,24 +379,36 @@ impl ThreadCreateUi {
 					ui.add_space(12.0);
 				});
 		});
-		if submit && ready {
+		if submit
+			&& ready
+			&& (request.message.is_some()
+				|| (!host.attach_requested && host.attachment_paste_requested.is_none()))
+		{
 			let name = request.name_for_submit(ui, state);
-			// `poll` finds a message-less thread by this exact name.
-			if request.valid_with_name(&name, state.content_limit()) {
+			if request.valid_with_name(&name, state.content_limit(), files) {
 				let action = Action::CreateThread {
 					name: name.to_string(),
 					message: request.message,
 					private: request.private && request.message.is_none(),
 				};
-				if let Some(command) = state.request_channel_action(channel, action) {
+				if let Some(
+					command @ Command::ChannelAction {
+						request: sequence, ..
+					},
+				) = state.request_channel_action(channel, action)
+				{
 					commands.push(command);
 					request.name = name.into_owned();
-					request.submitted = true;
+					request.submitted = Some((sequence, files));
 				}
 			}
 		}
 		if close {
-			self.request = None;
+			request.open = false;
+			request.focus = true;
+			if request.message.is_some() && request.submitted.is_none() {
+				self.requests.remove(index);
+			}
 		}
 	}
 }
@@ -356,10 +429,11 @@ impl Composer {
 		ui: &mut egui::Ui,
 		state: &mut State,
 		commands: &mut Vec<Command>,
-		avatars: &mut Avatars,
-		keybinds: &model::Keybinds,
+		host: &mut MessagingUi,
 		request: &mut Request,
 		ready: bool,
+		staged: bool,
+		files: bool,
 	) -> bool {
 		let channel = request.channel;
 		let limit = state.content_limit();
@@ -367,7 +441,7 @@ impl Composer {
 		crate::emoji_picker::set_content_limit(limit);
 		let remaining = char_limit * 4;
 		let ctx = ui.ctx().clone();
-		let id = egui::Id::unique(("thread-create-input", channel));
+		let id = ThreadCreateUi::input_id(channel);
 		let target = timestamp_picker::Target {
 			generation: state.generation,
 			channel,
@@ -379,8 +453,9 @@ impl Composer {
 			egui::text_edit::TextEditState::default().store(&ctx, id);
 			ctx.memory_mut(|m| m.request_focus(id));
 		}
-		let interactive =
-			!request.submitted && !timestamp_open && ctx.memory(|m| m.top_modal_layer().is_none());
+		let interactive = request.submitted.is_none()
+			&& !timestamp_open
+			&& ctx.memory(|m| m.top_modal_layer().is_none());
 		let has_focus = ctx.memory(|m| m.has_focus(id));
 		let mut ime = self.composing;
 		ctx.input(|input| {
@@ -447,21 +522,34 @@ impl Composer {
 		let shortcuts = focused && !self.timestamp.is_open();
 		let enter = shortcuts
 			&& ctx.input_mut(|i| {
-				keybinds
+				host.keybinds
 					.chords(model::KeybindAction::SendMessage)
 					.any(|chord| crate::keybinds::pressed_exact(i, chord))
 			});
 		if shortcuts {
-			if let Some(applied) =
-				formatting::shortcut(&ctx, id, keybinds, &mut request.content, remaining, false)
-			{
+			if let Some(applied) = formatting::shortcut(
+				&ctx,
+				id,
+				&host.keybinds,
+				&mut request.content,
+				remaining,
+				false,
+			) {
 				changed |= applied;
 				if !applied {
 					state.status = formatting::DID_NOT_FIT;
 				}
 			}
+		}
+		let paste_allowed =
+			interactive && !ime && !ctx.any_popup_open() && !self.timestamp.is_open();
+		if request.message.is_none() {
+			host.clipboard_paste(&ctx, state, channel, id, paste_allowed);
+		}
+		if shortcuts {
 			composer_text::paste_link_on_selection(&ctx, id, &request.content, char_limit);
 		}
+		let selection = crate::text_menu::selection_for_menu(&ctx, id);
 		let colors = design::palette(ui);
 		egui::Panel::bottom("thread-create-composer")
 			.show_separator_line(false)
@@ -476,15 +564,20 @@ impl Composer {
 				let frame = design::glass_frame(ui, colors.raised, egui::Margin::symmetric(10, 6))
 					.corner_radius(8)
 					.show(ui, |ui| {
+						if staged && (files || host.attachment_loading != 0) {
+							ui.add_enabled_ui(request.submitted.is_none(), |ui| {
+								host.attachment_tray(ui, state, false, state.upload_limit());
+							});
+						}
 						ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
 							ui.spacing_mut().item_spacing.x = 8.0;
-							if request.submitted {
+							if request.submitted.is_some() {
 								ui.spinner();
 							} else {
 								let name = request.name_for_submit(ui, state);
 								submit |= ui
 									.add_enabled_ui(
-										ready && request.valid_with_name(&name, limit),
+										ready && request.valid_with_name(&name, limit, files),
 										|ui| {
 											icons::button(
 												ui,
@@ -498,6 +591,27 @@ impl Composer {
 									.clicked();
 							}
 							ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+								if request.message.is_none()
+									&& ui
+										.add_enabled_ui(
+											interactive
+												&& host.can_stage_thread_files(state, channel),
+											|ui| {
+												icons::button(
+													ui,
+													icons::Icon::Attach,
+													28.0,
+													&translate("lib-ime-updates-text-attach-files"),
+												)
+											},
+										)
+										.inner
+										.clicked()
+								{
+									host.attach_requested = true;
+									host.thread_creation_target = Some(channel);
+									ctx.memory_mut(|m| m.request_focus(id));
+								}
 								ui.vertical(|ui| {
 									ui.set_width(ui.available_width());
 									self.layout.edit(
@@ -516,7 +630,7 @@ impl Composer {
 										},
 										mentions::MentionSource { state, channel },
 										&users,
-										avatars,
+										&mut host.avatars,
 										None,
 									)
 								})
@@ -527,6 +641,21 @@ impl Composer {
 						.inner
 					});
 				let (mut output, clip) = frame.inner;
+				if request.message.is_none() {
+					if output.response.has_focus() {
+						host.thread_creation_target = Some(channel);
+					}
+					if crate::text_menu::show(
+						&mut output.response,
+						id,
+						&mut request.content,
+						paste_allowed,
+						selection,
+						None,
+					) {
+						host.menu_paste = Some(id);
+					}
+				}
 				let enabled = interactive && !ime && !self.timestamp.is_open();
 				self.mentions.refresh(
 					state,
@@ -550,9 +679,9 @@ impl Composer {
 						)
 					});
 				}
-				if let Some(pick) = self
-					.mentions
-					.show(ui, frame.response.rect, avatars, state.demo)
+				if let Some(pick) =
+					self.mentions
+						.show(ui, frame.response.rect, &mut host.avatars, state.demo)
 				{
 					changed |= Self::accept(
 						&mut self.timestamp,
@@ -623,6 +752,97 @@ impl Composer {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn thread_creation_paste_and_navigation_keep_drafts_separate() {
+		let ctx = egui::Context::default();
+		let mut state = test_support::demo_state();
+		let mut view = MessagingUi::default();
+		let parent = state.selected.unwrap();
+		let other = state
+			.channels
+			.iter()
+			.find(|c| c.id != parent && state.can_create_thread(c.id))
+			.unwrap()
+			.id;
+		let thread = state
+			.channels
+			.iter()
+			.find(|c| c.parent_id == Some(parent) && matches!(c.kind, 10..=12))
+			.unwrap()
+			.id;
+		state.drafts.insert(parent, "Main composer".into());
+
+		let frame = |view: &mut MessagingUi, state: &mut State, events| {
+			ctx.run_ui(
+				egui::RawInput {
+					screen_rect: Some(egui::Rect::from_min_size(
+						egui::Pos2::ZERO,
+						egui::vec2(1440.0, 900.0),
+					)),
+					events,
+					..Default::default()
+				},
+				|ui| {
+					view.show(ui, state);
+				},
+			)
+			.drop_without_applying_deltas();
+		};
+
+		view.thread_create
+			.open(&state, parent, None, "First title".into());
+		view.thread_create.requests.last_mut().unwrap().content = "Opening message".into();
+		frame(&mut view, &mut state, vec![]);
+		frame(
+			&mut view,
+			&mut state,
+			vec![egui::Event::PasteImage(std::sync::Arc::new(
+				egui::ColorImage::filled([1, 1], egui::Color32::WHITE),
+			))],
+		);
+		let paste = view
+			.attachment_paste_requested
+			.take()
+			.expect("creation composer accepts image paste");
+		assert!(paste.image.is_some());
+		assert_eq!(
+			MessagingUi::attachment_paste_scope(paste.channel, paste.target),
+			AttachmentScope::ThreadCreate(parent)
+		);
+
+		view.timeline.thread_open = Some((thread, thread));
+		frame(&mut view, &mut state, vec![]);
+		assert_eq!(state.thread_pane().unwrap().thread, thread);
+		assert!(!view.show_thread_creation(&state));
+		state.close_thread_pane();
+		frame(&mut view, &mut state, vec![]);
+		assert!(view.show_thread_creation(&state));
+		assert_eq!(
+			view.thread_creation_draft(&state, parent),
+			Some("Opening message")
+		);
+		assert_eq!(
+			view.attachment_target(&state, None),
+			Some(AttachmentScope::ThreadCreate(parent))
+		);
+
+		state.select(other);
+		view.thread_create
+			.open(&state, other, None, "Second title".into());
+		assert_eq!(view.thread_creation_draft(&state, other), Some(""));
+		state.select(parent);
+		view.thread_create.open(&state, parent, None, String::new());
+		assert_eq!(
+			view.thread_creation_draft(&state, parent),
+			Some("Opening message")
+		);
+		assert_eq!(
+			view.thread_create.requests.last().unwrap().name,
+			"First title"
+		);
+		assert_eq!(state.drafts[&parent], "Main composer");
+	}
 
 	#[test]
 	fn thread_create_title_resolves_starter_mentions_before_truncating() {
