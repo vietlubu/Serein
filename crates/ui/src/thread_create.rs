@@ -526,8 +526,8 @@ impl Composer {
 					.chords(model::KeybindAction::SendMessage)
 					.any(|chord| crate::keybinds::pressed_exact(i, chord))
 			});
-		if shortcuts {
-			if let Some(applied) = formatting::shortcut(
+		if shortcuts
+			&& let Some(applied) = formatting::shortcut(
 				&ctx,
 				id,
 				&host.keybinds,
@@ -535,10 +535,9 @@ impl Composer {
 				remaining,
 				false,
 			) {
-				changed |= applied;
-				if !applied {
-					state.status = formatting::DID_NOT_FIT;
-				}
+			changed |= applied;
+			if !applied {
+				state.status = formatting::DID_NOT_FIT;
 			}
 		}
 		let paste_allowed =
