@@ -9,6 +9,7 @@ use std::sync::{
 	mpsc,
 };
 use tokio::sync::watch;
+use ui::AttachmentScope;
 
 pub struct UploadRequest {
 	pub command: Command,
@@ -442,7 +443,7 @@ fn decode_image(bytes: &[u8], edge: u32) -> Option<image::DynamicImage> {
 }
 /// Files staged in a conversation the user navigated away from, restored only to its scope.
 struct Parked {
-	scope: (u64, Id),
+	scope: (u64, AttachmentScope),
 	selected: Vec<Chosen>,
 	previewing: Vec<(u64, mpsc::Receiver<Option<egui::ColorImage>>)>,
 }
@@ -482,7 +483,7 @@ pub struct Uploads {
 	external: Option<ExternalUploading>,
 	public_result: Option<Result<String, model::public_upload::Error>>,
 	image_draft: Option<String>,
-	scope: Option<(u64, Id)>,
+	scope: Option<(u64, AttachmentScope)>,
 	selected: Vec<Chosen>,
 	next_key: u64,
 	/// Thumbnails still decoding for pasted files, by `Chosen::key`; at most `MAX_FILES`.
@@ -526,7 +527,7 @@ impl Uploads {
 		if self.busy() {
 			return Err(model::public_upload::Error::Busy);
 		}
-		if !demo && self.scope != Some((generation, channel)) {
+		if !demo && self.scope != Some((generation, AttachmentScope::Channel(channel))) {
 			return Err(model::public_upload::Error::ConversationChanged);
 		}
 		let chosen = self.selected.get(index);
@@ -775,7 +776,7 @@ impl Uploads {
 			let _ = send.send(result);
 			context.request_repaint();
 		});
-		self.scope = Some((generation, channel));
+		self.scope = Some((generation, AttachmentScope::Channel(channel)));
 		self.last = None;
 		self.choosing.push(Choosing {
 			result,
@@ -797,7 +798,10 @@ impl Uploads {
 			return None;
 		}
 		let draft = self.image_draft.take()?;
-		if self.scope != state.selected.map(|channel| (state.generation, channel))
+		if self.scope
+			!= state
+				.selected
+				.map(|channel| (state.generation, AttachmentScope::Channel(channel)))
 			|| self.selected.is_empty()
 		{
 			return None;
@@ -818,7 +822,7 @@ impl Uploads {
 	pub fn select_pasted(
 		&mut self,
 		generation: u64,
-		channel: Id,
+		scope: AttachmentScope,
 		source: Vec<Source>,
 		runtime: &tokio::runtime::Handle,
 		context: &egui::Context,
@@ -830,7 +834,7 @@ impl Uploads {
 			return Err("Attach up to 10 files per message");
 		}
 		self.admit(&source)?;
-		self.scope = Some((generation, channel));
+		self.scope = Some((generation, scope));
 		self.clear_finished_progress();
 		for source in source {
 			let key = self.push(source, None);
@@ -854,7 +858,7 @@ impl Uploads {
 	pub fn start_choose(
 		&mut self,
 		generation: u64,
-		channel: Id,
+		scope: AttachmentScope,
 		runtime: &tokio::runtime::Handle,
 		context: &egui::Context,
 		parent: Arc<winit::window::Window>,
@@ -870,7 +874,7 @@ impl Uploads {
 		}
 		// Construct on the native UI thread; await and inspect outside rendering.
 		let dialog = platform::save::attachment_source(parent);
-		self.start_selection(generation, channel, runtime, context, 0, dialog);
+		self.start_selection(generation, scope, runtime, context, 0, dialog);
 		Ok(())
 	}
 	pub fn start_choose_single(
@@ -896,7 +900,7 @@ impl Uploads {
 	pub fn start_drop(
 		&mut self,
 		generation: u64,
-		channel: Id,
+		scope: AttachmentScope,
 		runtime: &tokio::runtime::Handle,
 		context: &egui::Context,
 		files: Vec<egui::DroppedFileHandle>,
@@ -918,7 +922,7 @@ impl Uploads {
 			paths.push(path.to_owned());
 		}
 		let count = paths.len();
-		self.start_selection(generation, channel, runtime, context, count, async move {
+		self.start_selection(generation, scope, runtime, context, count, async move {
 			Some(paths)
 		});
 		Ok(())
@@ -926,7 +930,7 @@ impl Uploads {
 	fn start_selection(
 		&mut self,
 		generation: u64,
-		channel: Id,
+		scope: AttachmentScope,
 		runtime: &tokio::runtime::Handle,
 		context: &egui::Context,
 		known: usize,
@@ -971,7 +975,7 @@ impl Uploads {
 			let _ = send.send(result);
 			context.request_repaint();
 		});
-		self.scope = Some((generation, channel));
+		self.scope = Some((generation, scope));
 		self.clear_finished_progress();
 		self.choosing.push(Choosing {
 			result,
@@ -981,14 +985,56 @@ impl Uploads {
 	}
 	/// Composer navigation: parks the files staged in the conversation being left and restores
 	/// the destination's, so a selection only ever returns to the scope it was staged in.
-	pub fn channel(&self, generation: u64) -> Option<Id> {
+	pub fn scope(&self, generation: u64) -> Option<AttachmentScope> {
 		self.scope
 			.filter(|(owner, _)| *owner == generation)
 			.map(|(_, channel)| channel)
 	}
 
 	pub fn parked_channels(&self) -> Vec<Id> {
-		self.parked.iter().map(|parked| parked.scope.1).collect()
+		self.parked
+			.iter()
+			.filter_map(|parked| match parked.scope.1 {
+				AttachmentScope::Channel(channel) => Some(channel),
+				AttachmentScope::ThreadCreate(_) => None,
+			})
+			.collect()
+	}
+
+	pub fn parked_thread_creations(&self) -> Vec<Id> {
+		self.parked
+			.iter()
+			.filter_map(|parked| match parked.scope.1 {
+				AttachmentScope::ThreadCreate(channel) => Some(channel),
+				AttachmentScope::Channel(_) => None,
+			})
+			.collect()
+	}
+
+	/// Retarget only the completed creation's batch. A parent composer can have its own files.
+	pub fn promote_thread_creation(&mut self, generation: u64, parent: Id, thread: Id) -> bool {
+		let from = (generation, AttachmentScope::ThreadCreate(parent));
+		let to = (generation, AttachmentScope::Channel(thread));
+		if self.scope == Some(to) && !self.selected.is_empty()
+			|| self.parked.iter().any(|batch| batch.scope == to)
+		{
+			return false;
+		}
+		if self.scope == Some(from) && !self.selected.is_empty() {
+			self.scope = Some(to);
+			return true;
+		}
+		if let Some(index) = self.parked.iter().position(|batch| batch.scope == from) {
+			if self.scope == Some(to) {
+				let batch = self.parked.remove(index);
+				self.selected = batch.selected;
+				self.previewing = batch.previewing;
+			} else {
+				self.parked[index].scope = to;
+			}
+			return true;
+		}
+		false
 	}
 
 	/// A message upload already sent keeps running; a forum post upload, picks and previews are
@@ -997,9 +1043,9 @@ impl Uploads {
 	pub fn follow_conversation(
 		&mut self,
 		generation: u64,
-		channel: Option<Id>,
+		channel: Option<AttachmentScope>,
 		allowed: bool,
-		keep: impl Fn(Id) -> bool,
+		keep: impl Fn(AttachmentScope) -> bool,
 	) {
 		let target = channel.filter(|_| allowed).map(|id| (generation, id));
 		// A forum post with files is cancelled on leaving, as before: once created it would
@@ -1039,7 +1085,7 @@ impl Uploads {
 			self.previewing = parked.previewing;
 		}
 	}
-	fn park(&mut self, scope: (u64, Id)) {
+	fn park(&mut self, scope: (u64, AttachmentScope)) {
 		let parked = Parked {
 			scope,
 			selected: std::mem::take(&mut self.selected),
@@ -1067,7 +1113,7 @@ impl Uploads {
 	pub fn forget_parked(&mut self) {
 		self.parked.clear();
 	}
-	pub fn revalidate_scope(&mut self, generation: u64, channel: Option<Id>, allowed: bool) {
+	pub fn revalidate_scope(&mut self, generation: u64, channel: Option<AttachmentScope>, allowed: bool) {
 		// A message upload outlives its scope after navigation, so a lost session or gateway
 		// cancels it even when nothing is staged.
 		if !allowed {
@@ -1085,7 +1131,7 @@ impl Uploads {
 	pub fn poll(
 		&mut self,
 		generation: u64,
-		channel: Option<Id>,
+		channel: Option<AttachmentScope>,
 		allowed: bool,
 		context: &egui::Context,
 	) {
@@ -1345,7 +1391,7 @@ impl Uploads {
 		}
 	}
 	pub fn take_source(&mut self, generation: u64, channel: Id) -> Option<Vec<Source>> {
-		if self.scope != Some((generation, channel)) || self.busy() {
+		if self.scope != Some((generation, AttachmentScope::Channel(channel))) || self.busy() {
 			return None;
 		}
 		self.previewing.clear();
@@ -1418,6 +1464,7 @@ impl Drop for Uploads {
 #[cfg(test)]
 mod tests {
 	use super::*;
+	use AttachmentScope::Channel;
 	#[tokio::test]
 	async fn thumbnails_never_read_selections_larger_than_the_decode_budget() {
 		let dir = std::env::temp_dir().join(format!("serein-preview-cap-{}", std::process::id()));
@@ -1528,7 +1575,7 @@ mod tests {
 		let context = egui::Context::default();
 		let runtime = tokio::runtime::Handle::current();
 		let mut uploads = Uploads::default();
-		uploads.scope = Some((7, Id(1)));
+		uploads.scope = Some((7, Channel(Id(1))));
 		uploads.push(Source::pasted_png(vec![1]).unwrap(), None);
 		assert!(
 			uploads
@@ -1599,7 +1646,7 @@ mod tests {
 		for _ in 0..8 {
 			tokio::task::yield_now().await;
 		}
-		uploads.poll(7, Some(Id(2)), true, &context);
+		uploads.poll(7, Some(Channel(Id(2))), true, &context);
 		assert!(!uploads.busy());
 		assert!(
 			uploads
@@ -1626,13 +1673,13 @@ mod tests {
 		for _ in 0..8 {
 			tokio::task::yield_now().await;
 		}
-		uploads.poll(8, Some(Id(1)), true, &context);
+		uploads.poll(8, Some(Channel(Id(1))), true, &context);
 		assert!(uploads.take_public_result().is_none());
 	}
 	#[test]
 	fn public_cancellation_keeps_the_slot_until_worker_finishes() {
 		let mut uploads = Uploads::default();
-		uploads.scope = Some((1, Id(1)));
+		uploads.scope = Some((1, Channel(Id(1))));
 		let key = uploads.push(Source::pasted_png(vec![1]).unwrap(), None);
 		let (send, result) = mpsc::sync_channel(1);
 		let (_updates, progress) = watch::channel(Status::Preparing);
@@ -1646,11 +1693,11 @@ mod tests {
 		});
 		uploads.cancel_public();
 		assert!(*requested.borrow());
-		uploads.poll(1, Some(Id(1)), true, &egui::Context::default());
+		uploads.poll(1, Some(Channel(Id(1))), true, &egui::Context::default());
 		assert!(uploads.busy());
 		send.send(Err(model::public_upload::Error::Cancelled))
 			.unwrap();
-		uploads.poll(1, Some(Id(1)), true, &egui::Context::default());
+		uploads.poll(1, Some(Channel(Id(1))), true, &egui::Context::default());
 		assert!(!uploads.busy());
 		assert!(uploads.selection().is_some());
 		assert!(uploads.take_public_result().unwrap().is_err());
@@ -1723,7 +1770,7 @@ mod tests {
 		async fn settle(uploads: &mut Uploads, context: &egui::Context, channel: Id) {
 			tokio::time::timeout(std::time::Duration::from_secs(5), async {
 				while uploads.busy() {
-					uploads.poll(1, Some(channel), true, context);
+					uploads.poll(1, Some(Channel(channel)), true, context);
 					tokio::task::yield_now().await;
 				}
 			})
@@ -1787,7 +1834,7 @@ mod tests {
 				true,
 			)
 			.unwrap();
-		uploads.revalidate_scope(1, Some(Id(3)), true);
+		uploads.revalidate_scope(1, Some(Channel(Id(3))), true);
 		settle(&mut uploads, &context, Id(3)).await;
 		assert!(uploads.selection().is_none());
 		for _ in 0..discord_api::upload::MAX_FILES {
@@ -1810,8 +1857,27 @@ mod tests {
 		);
 	}
 	fn stage(uploads: &mut Uploads, generation: u64, channel: Id, bytes: usize) {
-		uploads.scope = Some((generation, channel));
+		uploads.scope = Some((generation, Channel(channel)));
 		uploads.push(Source::pasted_text("x".repeat(bytes)).unwrap(), None);
+	}
+
+	#[test]
+	fn thread_creation_only_promotes_its_own_parked_files() {
+		let mut uploads = Uploads::default();
+		let (parent, thread) = (Id(2), Id(4));
+		stage(&mut uploads, 1, parent, 12);
+		let draft = AttachmentScope::ThreadCreate(parent);
+		uploads.follow_conversation(1, Some(draft), true, |_| true);
+		uploads.scope = Some((1, draft));
+		uploads.push(Source::pasted_png(vec![1, 2, 3]).unwrap(), None);
+		uploads.follow_conversation(1, Some(Channel(parent)), true, |_| true);
+
+		assert!(uploads.promote_thread_creation(1, parent, thread));
+		assert_eq!(uploads.files(), vec![("message.txt".into(), 12)]);
+		uploads.follow_conversation(1, Some(Channel(thread)), true, |_| true);
+		let files = uploads.take_source(1, thread).unwrap();
+		assert_eq!(files[0].filename(), "pasted-image.png");
+		assert!(!uploads.promote_thread_creation(1, parent, thread));
 	}
 
 	#[test]
@@ -1823,12 +1889,12 @@ mod tests {
 		let keys = uploads.selection_keys();
 		uploads.set_spoiler(keys[1], true);
 		assert_eq!(uploads.spoilers(), [false, true]);
-		uploads.follow_conversation(1, Some(b), true, |_| true);
+		uploads.follow_conversation(1, Some(Channel(b)), true, |_| true);
 		assert!(uploads.files().is_empty() && uploads.has_unsent());
 		assert!(uploads.take_source(1, a).is_none());
 		assert!(uploads.take_source(1, b).is_none());
 		stage(&mut uploads, 1, b, 5);
-		uploads.follow_conversation(1, Some(a), true, |_| true);
+		uploads.follow_conversation(1, Some(Channel(a)), true, |_| true);
 		assert_eq!(
 			uploads
 				.files()
@@ -1841,9 +1907,9 @@ mod tests {
 		// Home parks too; returning to either conversation restores only its own files.
 		uploads.follow_conversation(1, None, true, |_| true);
 		assert!(uploads.files().is_empty());
-		uploads.follow_conversation(1, Some(b), true, |_| true);
+		uploads.follow_conversation(1, Some(Channel(b)), true, |_| true);
 		assert_eq!(uploads.files(), [("message.txt".to_owned(), 5)]);
-		uploads.follow_conversation(1, Some(a), true, |_| true);
+		uploads.follow_conversation(1, Some(Channel(a)), true, |_| true);
 		uploads.remove_at(0);
 		uploads.set_spoiler(keys[0], false); // A stale action cannot change the remaining file.
 		let sources = uploads.take_source(1, a).unwrap();
@@ -1851,7 +1917,7 @@ mod tests {
 		assert_eq!(sources[0].size(), 4);
 		assert!(sources[0].spoiler());
 		assert!(uploads.take_notice().is_none());
-		uploads.follow_conversation(1, Some(b), true, |_| true);
+		uploads.follow_conversation(1, Some(Channel(b)), true, |_| true);
 		assert_eq!(uploads.take_source(1, b).unwrap().len(), 1);
 		assert!(uploads.parked.is_empty() && !uploads.has_unsent());
 	}
@@ -1948,25 +2014,25 @@ mod tests {
 		let (a, b) = (Id(1), Id(2));
 		let mut uploads = Uploads::default();
 		stage(&mut uploads, 1, a, 3);
-		uploads.follow_conversation(1, Some(b), true, |_| true);
-		uploads.follow_conversation(2, Some(a), true, |_| true);
+		uploads.follow_conversation(1, Some(Channel(b)), true, |_| true);
+		uploads.follow_conversation(2, Some(Channel(a)), true, |_| true);
 		assert!(uploads.files().is_empty() && uploads.parked.is_empty());
 		assert!(uploads.take_source(2, a).is_none());
 
 		stage(&mut uploads, 2, a, 3);
-		uploads.follow_conversation(2, Some(b), true, |_| true);
-		uploads.follow_conversation(2, Some(b), false, |_| true);
+		uploads.follow_conversation(2, Some(Channel(b)), true, |_| true);
+		uploads.follow_conversation(2, Some(Channel(b)), false, |_| true);
 		assert!(uploads.parked.is_empty());
 
 		stage(&mut uploads, 2, a, 3);
-		uploads.follow_conversation(2, Some(b), true, |_| true);
-		uploads.follow_conversation(2, Some(a), true, |channel| channel != a);
+		uploads.follow_conversation(2, Some(Channel(b)), true, |_| true);
+		uploads.follow_conversation(2, Some(Channel(a)), true, |scope| scope != Channel(a));
 		assert!(uploads.files().is_empty() && uploads.parked.is_empty());
 
 		stage(&mut uploads, 2, a, 3);
-		uploads.follow_conversation(2, Some(b), true, |_| true);
+		uploads.follow_conversation(2, Some(Channel(b)), true, |_| true);
 		uploads.forget_parked();
-		uploads.follow_conversation(2, Some(a), true, |_| true);
+		uploads.follow_conversation(2, Some(Channel(a)), true, |_| true);
 		assert!(uploads.files().is_empty() && !uploads.has_unsent());
 	}
 
@@ -1976,13 +2042,13 @@ mod tests {
 		let (a, b) = (Id(1), Id(2));
 		let mut uploads = Uploads::default();
 		stage(&mut uploads, 1, a, half);
-		uploads.follow_conversation(1, Some(b), true, |_| true);
+		uploads.follow_conversation(1, Some(Channel(b)), true, |_| true);
 		stage(&mut uploads, 1, b, half);
-		uploads.follow_conversation(1, Some(a), true, |_| true);
-		assert_eq!(uploads.scope, Some((1, a)));
+		uploads.follow_conversation(1, Some(Channel(a)), true, |_| true);
+		assert_eq!(uploads.scope, Some((1, Channel(a))));
 		assert_eq!(uploads.files(), [("message.txt".to_owned(), half as u64)]);
-		uploads.follow_conversation(1, Some(b), true, |_| true);
-		assert_eq!(uploads.scope, Some((1, b)));
+		uploads.follow_conversation(1, Some(Channel(b)), true, |_| true);
+		assert_eq!(uploads.scope, Some((1, Channel(b))));
 		assert_eq!(uploads.files(), [("message.txt".to_owned(), half as u64)]);
 		assert_eq!(uploads.parked.len(), 1);
 		assert!(uploads.take_notice().is_none());
@@ -1993,20 +2059,25 @@ mod tests {
 		let mut uploads = Uploads::default();
 		for channel in 1..=PARKED_CONVERSATIONS as u64 {
 			stage(&mut uploads, 1, Id(channel), 1);
-			uploads.follow_conversation(1, Some(Id(channel + 1)), true, |_| true);
+			uploads.follow_conversation(1, Some(Channel(Id(channel + 1))), true, |_| true);
 		}
 		let lost = Id(PARKED_CONVERSATIONS as u64 + 1);
 		stage(&mut uploads, 1, lost, 1);
 		assert!(uploads.take_notice().is_none());
-		uploads.follow_conversation(1, None, true, |id| id != lost);
+		uploads.follow_conversation(1, None, true, |scope| scope.channel() != lost);
 		assert_eq!(uploads.parked.len(), PARKED_CONVERSATIONS);
 		assert!(
 			uploads
 				.parked
 				.iter()
-				.any(|parked| parked.scope == (1, Id(1)))
+				.any(|parked| parked.scope == (1, Channel(Id(1))))
 		);
-		assert!(uploads.parked.iter().all(|parked| parked.scope.1 != lost));
+		assert!(
+			uploads
+				.parked
+				.iter()
+				.all(|parked| parked.scope.1.channel() != lost)
+		);
 		assert!(uploads.files().is_empty());
 		assert!(uploads.take_notice().is_none());
 	}
@@ -2016,38 +2087,38 @@ mod tests {
 		let mut uploads = Uploads::default();
 		for channel in 1..=PARKED_CONVERSATIONS as u64 + 1 {
 			stage(&mut uploads, 1, Id(channel), 1);
-			uploads.follow_conversation(1, Some(Id(channel + 1)), true, |_| true);
+			uploads.follow_conversation(1, Some(Channel(Id(channel + 1))), true, |_| true);
 		}
 		assert_eq!(uploads.parked.len(), PARKED_CONVERSATIONS);
 		assert!(
 			uploads
 				.parked
 				.iter()
-				.all(|parked| parked.scope != (1, Id(1)))
+				.all(|parked| parked.scope != (1, Channel(Id(1))))
 		);
 		assert!(uploads.take_notice().is_some());
 		uploads.forget_parked();
 
 		let half = PARKED_BYTES as usize / 2 + 1;
 		stage(&mut uploads, 1, Id(1), half);
-		uploads.follow_conversation(1, Some(Id(2)), true, |_| true);
+		uploads.follow_conversation(1, Some(Channel(Id(2))), true, |_| true);
 		stage(&mut uploads, 1, Id(2), half);
-		uploads.follow_conversation(1, Some(Id(3)), true, |_| true);
+		uploads.follow_conversation(1, Some(Channel(Id(3))), true, |_| true);
 		assert_eq!(uploads.parked.len(), 1);
-		assert_eq!(uploads.parked[0].scope, (1, Id(2)));
+		assert_eq!(uploads.parked[0].scope, (1, Channel(Id(2))));
 		assert!(uploads.take_notice().is_some());
 
 		// A selection larger than the whole budget is removed, keeping older parked files.
 		stage(&mut uploads, 1, Id(3), PARKED_BYTES as usize + 1);
-		uploads.follow_conversation(1, Some(Id(4)), true, |_| true);
+		uploads.follow_conversation(1, Some(Channel(Id(4))), true, |_| true);
 		assert_eq!(uploads.parked.len(), 1);
 		assert!(uploads.take_notice().is_some());
-		uploads.follow_conversation(1, Some(Id(3)), true, |_| true);
+		uploads.follow_conversation(1, Some(Channel(Id(3))), true, |_| true);
 		assert!(uploads.files().is_empty());
 
 		// Thumbnails count, and decodes still running count at their largest.
 		let mut parked = Parked {
-			scope: (1, Id(5)),
+			scope: (1, Channel(Id(5))),
 			selected: vec![Chosen {
 				key: 0,
 				source: Source::pasted_text("x".into()).unwrap(),
@@ -2182,7 +2253,7 @@ mod tests {
 		async fn settle(uploads: &mut Uploads, context: &egui::Context, channel: Id) {
 			tokio::time::timeout(std::time::Duration::from_secs(5), async {
 				while uploads.busy() {
-					uploads.poll(1, Some(channel), true, context);
+					uploads.poll(1, Some(Channel(channel)), true, context);
 					tokio::task::yield_now().await;
 				}
 			})
@@ -2211,7 +2282,7 @@ mod tests {
 		] {
 			assert!(
 				uploads
-					.start_drop(1, Id(2), &runtime, &context, files)
+					.start_drop(1, Channel(Id(2)), &runtime, &context, files)
 					.is_err()
 			);
 			assert!(!uploads.busy());
@@ -2229,14 +2300,26 @@ mod tests {
 		drop(file);
 		assert!(
 			uploads
-				.start_drop(1, Id(2), &runtime, &context, vec![handle(path.clone())])
+				.start_drop(
+					1,
+					Channel(Id(2)),
+					&runtime,
+					&context,
+					vec![handle(path.clone())]
+				)
 				.is_ok()
 		);
 		// A drop while the first one still loads joins the composer instead of being refused;
 		// sending waits for both, and loading files count toward the 10-file bound.
 		assert!(
 			uploads
-				.start_drop(1, Id(2), &runtime, &context, vec![handle(path.clone())])
+				.start_drop(
+					1,
+					Channel(Id(2)),
+					&runtime,
+					&context,
+					vec![handle(path.clone())]
+				)
 				.is_ok()
 		);
 		assert!(uploads.accepting());
@@ -2245,7 +2328,7 @@ mod tests {
 			uploads
 				.start_drop(
 					1,
-					Id(2),
+					Channel(Id(2)),
 					&runtime,
 					&context,
 					(0..10 - uploads.loading() - uploads.files().len() + 1)
@@ -2264,7 +2347,13 @@ mod tests {
 		uploads.remove_at(1);
 		assert!(
 			uploads
-				.start_drop(1, Id(2), &runtime, &context, vec![handle(path.clone())])
+				.start_drop(
+					1,
+					Channel(Id(2)),
+					&runtime,
+					&context,
+					vec![handle(path.clone())]
+				)
 				.is_ok()
 		);
 		settle(&mut uploads, &context, Id(2)).await;
@@ -2276,11 +2365,17 @@ mod tests {
 		uploads.remove();
 		assert!(
 			uploads
-				.start_drop(1, Id(2), &runtime, &context, vec![handle(path.clone())])
+				.start_drop(
+					1,
+					Channel(Id(2)),
+					&runtime,
+					&context,
+					vec![handle(path.clone())]
+				)
 				.is_ok()
 		);
 		// A result inspected before or after navigation must never enter the new conversation.
-		uploads.poll(1, Some(Id(3)), true, &context);
+		uploads.poll(1, Some(Channel(Id(3))), true, &context);
 		settle(&mut uploads, &context, Id(3)).await;
 		assert!(uploads.selection().is_none());
 		tokio::fs::remove_file(path).await.unwrap();
@@ -2295,7 +2390,7 @@ mod tests {
 			external: None,
 			public_result: None,
 			image_draft: None,
-			scope: Some((1, Id(2))),
+			scope: Some((1, Channel(Id(2)))),
 			choosing: vec![Choosing {
 				result,
 				cancelled: cancelled.clone(),
@@ -2313,23 +2408,23 @@ mod tests {
 			last: None,
 			notice: None,
 		};
-		uploads.poll(2, Some(Id(2)), true, &context);
+		uploads.poll(2, Some(Channel(Id(2))), true, &context);
 		assert!(cancelled.load(Ordering::Acquire));
 		assert!(uploads.busy());
 		assert!(send.send(Ok(None)).is_ok());
-		uploads.poll(2, Some(Id(2)), true, &context);
+		uploads.poll(2, Some(Channel(Id(2))), true, &context);
 		assert!(!uploads.busy());
 		assert!(uploads.selection().is_none());
 
-		uploads.scope = Some((2, Id(2)));
+		uploads.scope = Some((2, Channel(Id(2))));
 		let (progress, receive) = watch::channel(Status::Sending);
 		let (cancel, cancellation) = watch::channel(false);
 		assert!(uploads.begin_upload(receive, cancel).is_ok());
-		uploads.poll(2, Some(Id(2)), false, &context);
+	uploads.poll(2, Some(Channel(Id(2))), false, &context);
 		assert!(*cancellation.borrow());
 		assert!(uploads.busy());
 		drop(progress);
-		uploads.poll(2, Some(Id(3)), true, &context);
+		uploads.poll(2, Some(Channel(Id(3))), true, &context);
 		assert!(!uploads.busy());
 		assert!(uploads.take_notice().unwrap().contains("outcome unknown"));
 
@@ -2339,10 +2434,10 @@ mod tests {
 		// Files for the next message may be added while this one uploads.
 		assert!(uploads.accepting() && uploads.busy());
 		progress.send_replace(Status::Finished);
-		uploads.poll(2, Some(Id(2)), true, &context);
+		uploads.poll(2, Some(Channel(Id(2))), true, &context);
 		assert!(uploads.busy());
 		drop(progress);
-		uploads.poll(2, Some(Id(2)), true, &context);
+		uploads.poll(2, Some(Channel(Id(2))), true, &context);
 		assert!(!uploads.busy());
 		assert_eq!(uploads.take_notice(), None);
 	}
@@ -2397,7 +2492,7 @@ pub(crate) fn debug_reservation_check(runtime: &tokio::runtime::Handle) {
 		uploads
 			.select_pasted(
 				1,
-				Id(2),
+				Channel(Id(2)),
 				vec![Source::pasted_text("synthetic".into()).unwrap()],
 				runtime,
 				&context
@@ -2412,7 +2507,7 @@ pub(crate) fn debug_reservation_check(runtime: &tokio::runtime::Handle) {
 		uploads
 			.select_pasted(
 				1,
-				Id(2),
+				Channel(Id(2)),
 				vec![Source::pasted_text("synthetic".into()).unwrap()],
 				runtime,
 				&context
