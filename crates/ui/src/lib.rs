@@ -7804,10 +7804,26 @@ impl MessagingUi {
 				if let Some(sticker) = self.timeline.browse_sticker.take() {
 					self.emoji_picker.open_stickers(Some(&sticker));
 				}
-				if let Some(command) = state.request_author_members(&self.timeline.visible_authors)
-				{
+				let mut seen = std::collections::BTreeSet::new();
+				let recent_authors = state
+					.timeline
+					.iter()
+					.rev()
+					.filter(|message| !message.author.webhook)
+					.map(|message| message.author.id);
+				let author_lookup: Vec<_> = self
+					.timeline
+					.visible_authors
+					.iter()
+					.copied()
+					.chain(recent_authors)
+					.filter(|id| seen.insert(*id))
+					.take(client_core::member_search::LIMIT)
+					.collect();
+				if let Some(command) = state.request_author_members(&author_lookup) {
 					commands.push(command);
 				}
+
 				if let Some(id) = self.timeline.alternative_toggle.take() {
 					self.extensions.toggle_message_alternative(id);
 					ui.ctx().request_repaint();
