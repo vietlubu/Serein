@@ -1,4 +1,4 @@
-use crate::{avatars::Avatars, design, dialog, switcher};
+use crate::{avatars::Avatars, composer_text, design, dialog, member_search, mentions, switcher};
 use client_core::{Command, State};
 use model::{Delivery, Id};
 
@@ -28,6 +28,10 @@ pub(super) struct ForwardDialog {
 	source: Option<(u64, Id, Id)>,
 	query: String,
 	note: String,
+	mentions: mentions::Menu,
+	layout: composer_text::Layout,
+	lookup: member_search::Search,
+	composing: bool,
 	targets: Vec<Id>,
 	/// Results for `searched`, rebuilt when the query changes and at most once a second otherwise.
 	results: Vec<Id>,
@@ -57,12 +61,14 @@ impl ForwardDialog {
 		commands: &mut Vec<Command>,
 	) {
 		let Some((generation, channel, message)) = self.source else {
+			state.set_forward_mention_target(Id(0), None);
 			return;
 		};
 		if generation != state.generation
 			|| !state.showing(channel)
 			|| !state.can_read_history(channel)
 		{
+			state.set_forward_mention_target(message, None);
 			*self = Self::default();
 			return;
 		}
@@ -225,20 +231,7 @@ impl ForwardDialog {
 					));
 				}
 				ui.add_space(8.0);
-				ui.add_enabled_ui(!submitted, |ui| {
-					design::input(
-						ui,
-						egui::TextEdit::singleline(&mut self.note)
-							.align(egui::Align2::LEFT_CENTER)
-							.hint_text(crate::i18n::translate(
-								"forwarding-show-add-an-optional-message",
-							))
-							.char_limit(
-								client_core::MAX_CONTENT + model::message_options::PREFIX_ALLOWANCE,
-							)
-							.desired_width(f32::INFINITY),
-					)
-				});
+				self.note_input(ui, state, avatars, commands, !submitted);
 				if let Some(error) = self.error {
 					design::notice(ui, design::Level::Error, error);
 				}
@@ -308,7 +301,158 @@ impl ForwardDialog {
 			commands.extend(outgoing);
 		}
 		if close || response.close {
+			state.set_forward_mention_target(message, None);
 			*self = Self::default();
+		}
+	}
+
+	fn note_input(
+		&mut self,
+		ui: &mut egui::Ui,
+		state: &mut State,
+		avatars: &mut Avatars,
+		commands: &mut Vec<Command>,
+		enabled: bool,
+	) {
+		// Mentions belong to the destination, even while the source channel stays selected.
+		let Some(channel) = self
+			.targets
+			.first()
+			.copied()
+			.or(self.source.map(|(_, channel, _)| channel))
+		else {
+			return;
+		};
+		if let Some((_, _, message)) = self.source {
+			state.set_forward_mention_target(message, enabled.then_some(channel));
+		}
+		let ctx = ui.ctx().clone();
+		let id = ui.make_persistent_id("forward-note");
+		let focused = ctx.memory(|m| m.has_focus(id));
+		let mut ime = self.composing;
+		ctx.input(|input| {
+			for event in &input.events {
+				if let egui::Event::Ime(event) = event {
+					self.composing = focused
+						&& matches!(event, egui::ImeEvent::Preedit { text, .. } if !text.is_empty());
+					ime |= self.composing
+						|| focused
+							&& matches!(event, egui::ImeEvent::Commit(text) if !text.is_empty());
+				}
+			}
+		});
+		let interactive = enabled && !ime;
+		let pointer = interactive && self.mentions.pointer_interacting(&ctx, channel);
+		if pointer {
+			ctx.memory_mut(|m| m.request_focus(id));
+		}
+		let focused = interactive && ctx.memory(|m| m.has_focus(id));
+		let users = mentions::known_users(state, channel);
+		let cursor = |editor: &egui::text_edit::TextEditState| {
+			editor
+				.cursor
+				.char_range()
+				.filter(|r| r.is_empty())
+				.map(|r| r.primary.index.0)
+		};
+		let previous = egui::TextEdit::load_state(&ctx, id)
+			.as_ref()
+			.and_then(cursor);
+		self.mentions.refresh(
+			state,
+			channel,
+			&self.note,
+			previous.filter(|_| focused),
+			&users,
+		);
+		crate::emoji_picker::set_content_limit(state.content_limit());
+		if focused && let Some(pick) = self.mentions.keys(&ctx) {
+			self.accept_note(&ctx, id, pick, state.content_limit());
+		}
+		let char_limit = state.content_limit() + model::message_options::PREFIX_ALLOWANCE;
+		let colors = design::palette(ui);
+		let frame = egui::Frame::new()
+			.fill(colors.base)
+			.corner_radius(8)
+			.inner_margin(egui::Margin::symmetric(12, 9))
+			.show(ui, |ui| {
+				self.layout.edit(
+					ui,
+					&mut self.note,
+					composer_text::Editor {
+						id,
+						scroll_id: id.with("scroll"),
+						hint: &crate::i18n::translate("forwarding-show-add-an-optional-message"),
+						char_limit,
+						interactive: enabled,
+						escape: false,
+						ime,
+					},
+					mentions::MentionSource { state, channel },
+					&users,
+					avatars,
+					None,
+				)
+			});
+		let (output, _) = frame.inner;
+		let stroke = if output.response.has_focus() {
+			egui::Stroke::new(2.0, colors.accent)
+		} else {
+			egui::Stroke::new(1.0, colors.border)
+		};
+		ui.painter()
+			.rect_stroke(frame.response.rect, 8, stroke, egui::StrokeKind::Inside);
+
+		self.mentions.refresh(
+			state,
+			channel,
+			&self.note,
+			cursor(&output.state)
+				.or(previous.filter(|_| pointer))
+				.filter(|_| interactive && (output.response.has_focus() || pointer)),
+			&users,
+		);
+		if interactive && self.mentions.claims_tab() {
+			ctx.memory_mut(|m| {
+				m.set_focus_lock_filter(
+					id,
+					egui::EventFilter {
+						tab: true,
+						horizontal_arrows: true,
+						vertical_arrows: true,
+						..Default::default()
+					},
+				)
+			});
+		}
+		if let Some(pick) = self
+			.mentions
+			.show(ui, output.response.rect, avatars, state.demo)
+		{
+			self.accept_note(&ctx, id, pick, state.content_limit());
+		}
+		self.lookup.text = self.mentions.member_query().to_owned();
+		self.lookup.sync(&ctx, state, channel, 0, commands);
+	}
+
+	fn accept_note(
+		&mut self,
+		ctx: &egui::Context,
+		id: egui::Id,
+		pick: mentions::Pick,
+		limit: usize,
+	) {
+		if let Some(cursor) = mentions::insert(&mut self.note, pick, false, limit) {
+			let mut editor = egui::TextEdit::load_state(ctx, id).unwrap_or_default();
+			editor
+				.cursor
+				.set_char_range(Some(egui::text::CCursorRange::one(
+					egui::text::CCursor::new(cursor),
+				)));
+			editor.checkpoint_undo(&self.note);
+			editor.store(ctx, id);
+			ctx.memory_mut(|m| m.request_focus(id));
+			ctx.request_repaint();
 		}
 	}
 }
@@ -416,4 +560,169 @@ pub(super) fn origin(
 			origin.channel, origin.message
 		)
 	})
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn forward_note_completes_mentions_in_the_destination_with_keys_and_pointer() {
+		for key in [Some(egui::Key::Enter), Some(egui::Key::Tab), None] {
+			let ctx = egui::Context::default();
+			crate::design::apply(&ctx);
+			let mut state = test_support::demo_state();
+			let source = state.selected.unwrap();
+			let mut target = state.channel(source).unwrap().clone();
+			target.id = Id(88001);
+			target.guild = None;
+			target.kind = 1;
+			let mut user = state.user.as_ref().unwrap().clone();
+			user.id = Id(88002);
+			user.name = "Destination member".into();
+			target.recipients = vec![user.clone()];
+			state.channels.push(target.clone());
+			state.invalidate_navigation();
+			let mut dialog = ForwardDialog {
+				targets: vec![target.id],
+				note: "Hello @Destination".into(),
+				..Default::default()
+			};
+			let mut avatars = Avatars::default();
+			let mut initialized = false;
+			let mut frame = |dialog: &mut ForwardDialog, events| {
+				ctx.run_ui(
+					egui::RawInput {
+						screen_rect: Some(egui::Rect::from_min_size(
+							egui::Pos2::ZERO,
+							egui::vec2(900.0, 700.0),
+						)),
+						events,
+						..Default::default()
+					},
+					|_| {
+						egui::Modal::new(egui::Id::unique("forward-test")).show(&ctx, |ui| {
+							ui.set_width(480.0);
+							ui.add_space(400.0);
+							let id = ui.make_persistent_id("forward-note");
+							if !initialized && !ui.is_sizing_pass() {
+								initialized = true;
+								ctx.memory_mut(|m| m.request_focus(id));
+								let mut editor =
+									egui::TextEdit::load_state(&ctx, id).unwrap_or_default();
+								editor
+									.cursor
+									.set_char_range(Some(egui::text::CCursorRange::one(
+										egui::text::CCursor::end_of_str(&dialog.note),
+									)));
+								editor.store(&ctx, id);
+							}
+							let mut commands = Vec::new();
+							dialog.note_input(ui, &mut state, &mut avatars, &mut commands, true);
+							assert!(!commands.iter().any(|c| matches!(
+								c,
+								Command::Send { .. } | Command::Forward { .. }
+							)));
+						});
+					},
+				)
+				.drop_without_applying_deltas();
+			};
+			for _ in 0..3 {
+				frame(&mut dialog, vec![]);
+			}
+			if let Some(key) = key {
+				frame(
+					&mut dialog,
+					vec![egui::Event::Key {
+						key,
+						physical_key: None,
+						pressed: true,
+						repeat: false,
+						modifiers: egui::Modifiers::NONE,
+					}],
+				);
+			} else {
+				let area = ctx
+					.memory(|m| {
+						m.area_rect(egui::Id::unique(("composer-autocomplete", Some(target.id))))
+					})
+					.unwrap();
+				let pos = egui::pos2(area.center().x, area.top() + 53.0);
+				frame(&mut dialog, vec![egui::Event::PointerMoved(pos)]);
+				for pressed in [true, false] {
+					frame(
+						&mut dialog,
+						vec![egui::Event::PointerButton {
+							pos,
+							button: egui::PointerButton::Primary,
+							pressed,
+							modifiers: egui::Modifiers::NONE,
+						}],
+					);
+				}
+			}
+			assert_eq!(
+				dialog.note,
+				format!("Hello <@{}> ", user.id),
+				"completion using {key:?}"
+			);
+			assert_eq!(state.selected, Some(source));
+		}
+	}
+}
+
+#[cfg(test)]
+mod member_search_tests {
+	use super::*;
+
+	#[test]
+	fn forward_member_lookup_is_scoped_and_rejects_results_after_closing() {
+		let mut state = test_support::demo_state();
+		state.auth = client_core::auth::AuthState::Authenticated;
+		state.gateway_connected = true;
+		let source = state.selected.unwrap();
+		let message = state
+			.timeline
+			.iter()
+			.find(|m| m.channel == source && m.kind == 0)
+			.unwrap()
+			.id;
+		let mut target = state.channel(source).unwrap().clone();
+		target.id = Id(88010);
+		let mut permissions = state.permissions.channels.get(&source).unwrap().clone();
+		permissions.id = target.id;
+		state.permissions.channels.insert(target.id, permissions);
+		assert!(state.can_forward(message));
+
+		state.channels.push(target.clone());
+		state.invalidate_navigation();
+		assert!(state.search_members(target.id, "Remote", 0).is_none());
+		state.set_forward_mention_target(message, Some(target.id));
+		let Some(Command::MemberSearch(request)) = state.search_members(target.id, "Remote", 0)
+		else {
+			panic!("a forward destination must support remote member lookup");
+		};
+		state.apply(client_core::Envelope {
+			generation: state.generation,
+			event: client_core::Event::MemberSearch {
+				request: request.clone(),
+				result: Ok(vec![]),
+			},
+		});
+		assert!(state.member_search[0].finished);
+		state.set_forward_mention_target(message, None);
+		state.apply(client_core::Envelope {
+			generation: state.generation,
+			event: client_core::Event::MemberSearch {
+				request: request.clone(),
+				result: Ok(vec![]),
+			},
+		});
+		assert!(!state.member_search[0].finished);
+		assert!(state.search_members(target.id, "Remote", 0).is_none());
+		assert!(state.member_search[0].request.is_none());
+		assert_eq!(state.selected, Some(source));
+		assert_eq!(request.channel, target.id);
+	}
 }

@@ -983,6 +983,8 @@ pub struct State {
 	pub member_chunks: MemberChunks,
 	pub member_search: [member_search::View; 2],
 	pub member_search_nonce: u64,
+	#[doc(hidden)]
+	pub forward_mention_target: Option<(u64, Id, Id)>,
 	pub direct_presences: Vec<MemberPresence>,
 	pub local_game_activity: Option<model::RichActivity>,
 	#[doc(hidden)]
@@ -1248,6 +1250,7 @@ impl Default for State {
 			member_chunks: MemberChunks::default(),
 			member_search: Default::default(),
 			member_search_nonce: 0,
+			forward_mention_target: None,
 			game_mentions: Default::default(),
 			direct_presences: vec![],
 			local_game_activity: Default::default(),
