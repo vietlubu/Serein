@@ -1095,19 +1095,18 @@ impl ThreadPaneUi {
 						ui.set_width(ui.available_width());
 						ui.horizontal(|ui| {
 							ui.spacing_mut().item_spacing.x = 8.0;
-							let name = state.message_author_colors(message).map_or(
-								colors.text_strong,
-								|role| {
-									design::role_name_color(
-										role.primary,
-										colors.chat,
-										colors.text_strong,
-									)
-								},
-							);
-							ui.label(
-								design::medium(ui, state.message_author_name(message), 15.0)
-									.color(name),
+							crate::account_badge::name(
+								ui,
+								&message.author,
+								state.message_author_name(message),
+								15.5,
+								(
+									colors.text_strong,
+									state.message_author_colors(message),
+									colors.chat,
+								),
+								egui::Sense::hover(),
+								0.0,
 							);
 							// Fixture IDs do not encode a real creation timestamp.
 							if message.id.0 >= (1 << 22) {
