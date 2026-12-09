@@ -269,6 +269,63 @@ mod tests {
 	}
 
 	#[test]
+	fn peek_authors_resolve_role_colors_from_the_shared_member_lookup() {
+		let mut state = seeded();
+		let mut reply = state.thread_pane().unwrap().messages[0].clone();
+		reply.author.id = Id(123);
+		reply.author_roles.clear();
+		state.observe_thread_pane_message(&reply);
+		let role = Id(456);
+		state
+			.permissions
+			.guilds
+			.get_mut(&Id(1))
+			.unwrap()
+			.roles
+			.as_mut()
+			.unwrap()
+			.push(model::permissions::Role {
+				id: role,
+				name: "Synthetic role".into(),
+				bits: 0,
+				color: 0x237ace,
+				secondary_color: Some(0x10428c),
+				tertiary_color: None,
+				position: 1,
+				hoist: false,
+				managed: false,
+			});
+		let parent_author = Id(789);
+		let Some(Command::MemberSearch(request)) = state.request_author_members(&[parent_author])
+		else {
+			panic!("the shared lookup should include the thread and its parent");
+		};
+		assert_eq!(request.channel, Id(10));
+		assert_eq!(request.users, [reply.author.id, parent_author]);
+		assert_eq!(state.message_author_colors(&reply), None);
+		state.searched_members(
+			request,
+			Ok(vec![model::Member {
+				user: reply.author.clone(),
+				roles: vec![role],
+				nick: None,
+				status: None,
+				custom_status: None,
+				activities: vec![],
+				clients: Default::default(),
+			}]),
+		);
+		let mut parent_message = reply.clone();
+		parent_message.channel = Id(10);
+		let colors = state
+			.message_author_colors(&reply)
+			.expect("thread author's role color");
+		assert_eq!(Some(colors), state.message_author_colors(&parent_message));
+		assert_eq!(colors.secondary, Some(0x10428c));
+		assert!(state.request_author_members(&[parent_author]).is_none());
+	}
+
+	#[test]
 	fn peek_is_bounded_ordered_and_rejects_foreign_pages() {
 		let mut state = peek_state();
 		let thread = Id(30);

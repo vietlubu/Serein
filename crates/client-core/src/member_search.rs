@@ -115,14 +115,27 @@ impl State {
 		if self.demo || !self.gateway_connected || !self.can_view(channel) {
 			return None;
 		}
-		let mut users: Vec<_> = users
-			.iter()
-			.copied()
-			.filter(|id| id.0 != 0)
+		// The peek and its parent share a guild. Use one request so neither view replaces
+		// the other's results. At most 50 distinct authors come from the peek.
+		let pane = self.thread_pane().filter(|pane| {
+			self.channel(pane.thread).is_some_and(|thread| {
+				thread.parent_id == Some(channel) && thread.guild == Some(guild)
+			}) && self.can_read_history(pane.thread)
+		});
+		let thread_authors = pane.iter().flat_map(|pane| {
+			pane.messages
+				.iter()
+				.rev()
+				.filter(|message| message.kind != 21 && !message.author.webhook)
+				.map(|message| message.author.id)
+		});
+		let mut seen = std::collections::BTreeSet::new();
+		let mut users: Vec<_> = thread_authors
+			.chain(users.iter().copied())
+			.filter(|id| id.0 != 0 && seen.insert(*id))
 			.take(LIMIT)
 			.collect();
 		users.sort_unstable();
-		users.dedup();
 		let view = &self.member_search[1];
 		if users.is_empty()
 			|| view.request.as_ref().is_some_and(|request| {

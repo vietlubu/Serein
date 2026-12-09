@@ -7125,19 +7125,6 @@ impl MessagingUi {
 				self.timeline.alternatives = alternatives;
 				self.timeline.observe_shown = self.extensions.observes_shown_messages();
 				self.timeline.quick_reactions = Some(self.reaction_picker.quick_reactions(state));
-				let mut seen = std::collections::BTreeSet::new();
-				let author_lookup: Vec<_> = state
-					.timeline
-					.iter()
-					.rev()
-					.filter(|message| !message.author.webhook)
-					.map(|message| message.author.id)
-					.filter(|id| seen.insert(*id))
-					.take(client_core::member_search::LIMIT)
-					.collect();
-				if let Some(command) = state.request_author_members(&author_lookup) {
-					commands.push(command);
-				}
 				self.conversation_shown = state.selected;
 				let normal_style = (self.text_sizes.chat != 100).then(|| ui.style().clone());
 				if normal_style.is_some() {
@@ -7175,10 +7162,26 @@ impl MessagingUi {
 				if let Some(sticker) = self.timeline.browse_sticker.take() {
 					self.emoji_picker.open_stickers(Some(&sticker));
 				}
-				if let Some(command) = state.request_author_members(&self.timeline.visible_authors)
-				{
+				let mut seen = std::collections::BTreeSet::new();
+				let recent_authors = state
+					.timeline
+					.iter()
+					.rev()
+					.filter(|message| !message.author.webhook)
+					.map(|message| message.author.id);
+				let author_lookup: Vec<_> = self
+					.timeline
+					.visible_authors
+					.iter()
+					.copied()
+					.chain(recent_authors)
+					.filter(|id| seen.insert(*id))
+					.take(client_core::member_search::LIMIT)
+					.collect();
+				if let Some(command) = state.request_author_members(&author_lookup) {
 					commands.push(command);
 				}
+
 				if let Some(id) = self.timeline.alternative_toggle.take() {
 					self.extensions.toggle_message_alternative(id);
 					ui.ctx().request_repaint();
