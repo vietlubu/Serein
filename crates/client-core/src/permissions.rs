@@ -528,9 +528,16 @@ impl State {
 		if message.author.webhook {
 			return None;
 		}
-		let guild = self.channel(message.channel)?.guild?;
+		let channel = self.channel(message.channel)?;
+		let guild = channel.guild?;
 		let roles = self
-			.live_author_roles(guild, message.channel, message.author.id)
+			.live_author_roles(guild, channel.id, message.author.id)
+			.or_else(|| {
+				let parent = channel
+					.parent_id
+					.filter(|_| matches!(channel.kind, 10..=12))?;
+				self.live_author_roles(guild, parent, message.author.id)
+			})
 			.unwrap_or(message.author_roles.as_slice());
 		self.display_roles(guild, roles).1.map(p::Role::colors)
 	}
