@@ -451,6 +451,7 @@ impl Parked {
 	}
 }
 struct Uploading {
+	scope: (u64, AttachmentScope),
 	progress: watch::Receiver<Status>,
 	cancel: watch::Sender<bool>,
 	cancelling: bool,
@@ -952,7 +953,8 @@ impl Uploads {
 	}
 	/// Composer navigation: parks the files staged in the conversation being left and restores
 	/// the destination's, so a selection only ever returns to the scope it was staged in.
-	/// Work still in flight is cancelled as before. `keep` rejects parked conversations
+	/// File preparation stays scoped to the composer. Sent batches continue in their original
+	/// conversation. `keep` rejects parked conversations
 	/// that are gone or no longer viewable.
 	pub fn scope(&self, generation: u64) -> Option<AttachmentScope> {
 		self.scope
@@ -1013,6 +1015,7 @@ impl Uploads {
 		allowed: bool,
 		keep: impl Fn(AttachmentScope) -> bool,
 	) {
+		self.revalidate_upload(generation, allowed, &keep);
 		let target = channel.filter(|_| allowed).map(|id| (generation, id));
 		if !self.parked.is_empty() {
 			self.parked
@@ -1029,7 +1032,7 @@ impl Uploads {
 			if allowed && scope.0 == generation && keep(scope.1) && !self.selected.is_empty() {
 				self.park(scope);
 			}
-			self.remove();
+			self.clear_selection();
 			self.scope = None;
 		}
 		if let Some(parked) = restore {
@@ -1072,11 +1075,12 @@ impl Uploads {
 		channel: Option<AttachmentScope>,
 		allowed: bool,
 	) {
+		self.revalidate_upload(generation, allowed, |_| true);
 		if self
 			.scope
 			.is_some_and(|scope| !allowed || Some(scope) != channel.map(|id| (generation, id)))
 		{
-			self.remove();
+			self.clear_selection();
 		}
 	}
 	pub fn poll(
@@ -1290,19 +1294,27 @@ impl Uploads {
 		self.notice.take()
 	}
 	pub fn remove(&mut self) {
+		self.clear_selection();
+		self.cancel_transfer();
+		self.last = None;
+	}
+	fn clear_selection(&mut self) {
 		self.selected.clear();
 		self.previewing.clear();
 		self.cancel_view();
-		self.cancel();
-		self.last = None;
+		self.cancel_selection();
+		self.clear_finished_progress();
 	}
 	pub fn cancel(&mut self) {
+		self.cancel_selection();
+		self.cancel_transfer();
+	}
+	pub fn cancel_selection(&mut self) {
 		self.cancel_public();
 		self.image_draft = None;
 		for choosing in &self.choosing {
 			choosing.cancelled.store(true, Ordering::Release);
 		}
-		self.cancel_transfer();
 	}
 	/// Cancels only the message upload in flight, keeping files being added for the next one.
 	pub fn cancel_transfer(&mut self) {
@@ -1311,6 +1323,22 @@ impl Uploads {
 			uploading.cancel.send_replace(true);
 		}
 	}
+	/// Validate the destination captured when Send was pressed, independently of navigation.
+	pub fn revalidate_upload(
+		&mut self,
+		generation: u64,
+		allowed: bool,
+		keep: impl Fn(AttachmentScope) -> bool,
+	) {
+		if self
+			.uploading
+			.as_ref()
+			.is_some_and(|upload| !allowed || upload.scope.0 != generation || !keep(upload.scope.1))
+		{
+			self.cancel_transfer();
+		}
+	}
+
 	pub fn take_source(&mut self, generation: u64, channel: Id) -> Option<Vec<Source>> {
 		if self.scope != Some((generation, AttachmentScope::Channel(channel))) || self.busy() {
 			return None;
@@ -1334,6 +1362,7 @@ impl Uploads {
 		}
 		self.last = Some(progress.borrow().clone());
 		self.uploading = Some(Uploading {
+			scope: self.scope.expect("checked selection scope"),
 			progress,
 			cancel,
 			cancelling: false,
@@ -2183,6 +2212,71 @@ mod tests {
 		tokio::fs::remove_file(path).await.unwrap();
 	}
 	#[test]
+	fn message_upload_survives_composer_navigation_and_retains_its_destination() {
+		let context = egui::Context::default();
+		let source = Channel(Id(1));
+		let mut uploads = Uploads::default();
+		uploads.scope = Some((7, source));
+		let (progress, receive) = watch::channel(Status::Preparing);
+		let (cancel, cancellation) = watch::channel(false);
+		uploads.begin_upload(receive, cancel).unwrap();
+		uploads.sends("source-message");
+		for target in [
+			Some(Channel(Id(2))),
+			Some(Channel(Id(3))),
+			None,
+			Some(AttachmentScope::ThreadCreate(Id(4))),
+			Some(source),
+		] {
+			uploads.follow_conversation(7, target, true, |_| true);
+			// A read-only destination disables its composer without cancelling the sent batch.
+			uploads.cancel_selection();
+			uploads.poll(7, target, true, &context);
+			assert!(!*cancellation.borrow());
+			assert_eq!(uploads.uploading.as_ref().unwrap().scope, (7, source));
+			assert_eq!(
+				uploads.uploading.as_ref().unwrap().nonce.as_deref(),
+				Some("source-message")
+			);
+			assert!(uploads.busy());
+		}
+		progress.send_replace(Status::Uploading { sent: 4, total: 8 });
+		uploads.poll(7, None, true, &context);
+		assert_eq!(uploads.transfer_progress(), (Some((4, 8)), false));
+		progress.send_replace(Status::Finished);
+		drop(progress);
+		uploads.poll(7, None, true, &context);
+		assert!(!uploads.busy());
+		assert_eq!(uploads.take_notice(), None);
+	}
+
+	#[test]
+	fn background_upload_cancels_when_its_own_scope_becomes_invalid() {
+		for (generation, allowed, keep) in [(8, true, true), (7, false, true), (7, true, false)] {
+			let mut uploads = Uploads::default();
+			uploads.scope = Some((7, Channel(Id(1))));
+			let (progress, receive) = watch::channel(Status::Preparing);
+			let (cancel, cancellation) = watch::channel(false);
+			uploads.begin_upload(receive, cancel).unwrap();
+			uploads.follow_conversation(7, Some(Channel(Id(2))), true, |_| true);
+			uploads.revalidate_upload(generation, allowed, |scope| {
+				assert_eq!(scope, Channel(Id(1)));
+				keep
+			});
+			assert!(*cancellation.borrow());
+			assert!(uploads.busy());
+			drop(progress);
+			uploads.poll(
+				generation,
+				Some(Channel(Id(2))),
+				allowed,
+				&egui::Context::default(),
+			);
+			assert!(!uploads.busy());
+		}
+	}
+
+	#[test]
 	fn cancelled_chooser_and_upload_keep_the_single_slot_until_the_worker_finishes() {
 		let context = egui::Context::default();
 		let (send, result) = mpsc::sync_channel(1);
@@ -2223,6 +2317,8 @@ mod tests {
 		let (cancel, cancellation) = watch::channel(false);
 		assert!(uploads.begin_upload(receive, cancel).is_ok());
 		uploads.poll(2, Some(Channel(Id(3))), true, &context);
+		assert!(!*cancellation.borrow());
+		uploads.cancel_transfer();
 		assert!(*cancellation.borrow());
 		assert!(uploads.busy());
 		drop(progress);
