@@ -482,7 +482,12 @@ fn main() -> eframe::Result {
 			runtime.block_on(async {
 				tokio::time::timeout(std::time::Duration::from_secs(5), async {
 					while uploads.busy() {
-						uploads.poll(state.generation, Some(channel), true, &ctx);
+						uploads.poll(
+							state.generation,
+							Some(ui::AttachmentScope::Channel(channel)),
+							true,
+							&ctx,
+						);
 						tokio::task::yield_now().await;
 					}
 				})
@@ -4142,6 +4147,54 @@ impl Desktop {
 		}
 	}
 	/// Dispatches one queued command to the demo or live transport.
+	fn send_thread_opening(&mut self, opening: ui::ThreadOpening) {
+		let ui::ThreadOpening {
+			parent,
+			thread,
+			content,
+			has_files,
+		} = opening;
+		if !has_files {
+			if !content.trim().is_empty() {
+				if let Some(command) = self.state.prepare_text_send_to(thread, &content) {
+					self.command(command);
+				} else {
+					self.messaging
+						.restore_thread_opening(&mut self.state, thread, content);
+				}
+			}
+			return;
+		}
+		let generation = self.state.generation;
+		let target = ui::AttachmentScope::Channel(thread);
+		self.uploads
+			.promote_thread_creation(generation, parent, thread);
+		if !self.uploads.busy()
+			&& attachment_send_allowed(&self.state, thread)
+			&& self.connection.is_some()
+			&& !self.fixture_only
+		{
+			self.uploads
+				.follow_conversation(generation, Some(target), true, |scope| {
+					self.messaging.keep_attachment_scope(&self.state, scope)
+				});
+			let files = self.uploads.files();
+			let names: Vec<_> = files.iter().map(|(name, _)| name.as_str()).collect();
+			if !names.is_empty()
+				&& let Some(command) = self.state.prepare_thread_opening(thread, &content, &names)
+			{
+				self.command(command);
+				return;
+			}
+		}
+		self.messaging
+			.restore_thread_opening(&mut self.state, thread, content);
+		self.messaging.toasts.push(
+			ui::design::Level::Error,
+			ui::i18n::translate("thread-pane-not-sent"),
+		);
+	}
+
 	fn command(&mut self, command: Command) {
 		// The offline preview has no one to tell.
 		if matches!(command, Command::Typing { .. }) && (self.state.demo || self.fixture_only) {
@@ -7497,92 +7550,94 @@ impl eframe::App for Desktop {
 			.then(|| ctx.input(|input| input.pointer.hover_pos()))
 			.flatten();
 		let target = self.messaging.attachment_target(&self.state, drop_at);
-		let upload_channel = self
+		let scope = self
 			.uploads
-			.channel(self.state.generation)
-			.filter(|channel| self.uploads.busy() && self.state.showing(*channel))
+			.scope(self.state.generation)
+			.filter(|scope| self.uploads.busy() && self.messaging.can_stage_in(&self.state, *scope))
 			.or(target);
+		let upload_channel = scope.and_then(|scope| match scope {
+			ui::AttachmentScope::Channel(channel) => Some(channel),
+			ui::AttachmentScope::ThreadCreate(_) => None,
+		});
 		let state = &self.state;
 		self.uploads.follow_conversation(
 			state.generation,
-			upload_channel,
+			scope,
 			state.user.is_some() && state.gateway_connected,
-			|channel| state.can_view(channel),
+			|scope| self.messaging.keep_attachment_scope(state, scope),
 		);
-		self.messaging.attachment_channel = upload_channel;
+		self.messaging.attachment_scope = scope;
 		self.messaging.parked_attachment_channels = self.uploads.parked_channels();
-		let can_attach = upload_channel.is_some_and(|channel| {
-			self.state.can_attach_to(channel) || self.state.can_attach_post(channel)
-		});
+		self.messaging.parked_thread_creation_files = self.uploads.parked_thread_creations();
+		let can_attach = scope.is_some_and(|scope| scope.can_attach(state));
 		self.uploads.anonymise_names = self
 			.messaging
 			.interface_tweak_on(::extensions::InterfaceTweak::AnonymousUploadNames);
 		if let Some(paste) = &self.clipboard
 			&& let Some(result) = paste.poll()
 		{
-			if paste.generation == self.state.generation
-				&& self.state.showing(paste.channel)
-				&& self.state.user.is_some()
-				&& !self.messaging.has_edit_in(Some(paste.channel))
-			{
-				match result {
+			let paste_scope = ui::MessagingUi::attachment_paste_scope(paste.channel, paste.target);
+			let creation = matches!(paste_scope, ui::AttachmentScope::ThreadCreate(_));
+			let visible = if creation {
+				self.messaging
+					.thread_creation_paste_visible(state, paste.channel)
+			} else {
+				state.showing(paste.channel) && !self.messaging.has_edit_in(Some(paste.channel))
+			};
+			// A file answer belongs to the initiating composer, even on the same parent channel.
+			if paste.generation == state.generation && state.user.is_some() && visible {
+				let attach = upload_allowed
+					&& scope == Some(paste_scope)
+					&& self.messaging.can_stage_in(state, paste_scope);
+				let draft = if creation {
+					self.messaging.thread_creation_draft(state, paste.channel)
+				} else {
+					self.messaging
+						.peek_draft()
+						.filter(|(thread, _)| *thread == paste.channel)
+						.map(|(_, draft)| draft)
+						.or_else(|| state.drafts.get(&paste.channel).map(String::as_str))
+				}
+				.unwrap_or_default();
+				let files = match result {
 					Ok(clipboard::Content::Text(text))
-						if upload_allowed
-							&& can_attach
-							&& upload_channel == Some(paste.channel)
-							&& {
-								let draft = self
-									.messaging
-									.peek_draft()
-									.filter(|(thread, _)| *thread == paste.channel)
-									.map(|(_, draft)| draft)
-									.or_else(|| {
-										self.state.drafts.get(&paste.channel).map(String::as_str)
-									})
-									.unwrap_or_default();
-								model::message_options::content(draft).0.chars().count()
-									+ text.chars().count()
-									> self.state.content_limit()
-							} =>
+						if attach
+							&& model::message_options::content(draft).0.chars().count()
+								+ text.chars().count()
+								> state.content_limit() =>
 					{
-						// Text that cannot fit one message is attached as `message.txt`, like Discord.
-						if let Err(error) =
-							discord_api::upload::Source::pasted_text(text).and_then(|source| {
-								self.uploads.select_pasted(
-									paste.generation,
-									paste.channel,
-									vec![source],
-									self.runtime.handle(),
-									&ctx,
-								)
-							}) {
-							self.messaging.toasts.push(ui::design::Level::Error, error);
-						}
+						Some(
+							discord_api::upload::Source::pasted_text(text)
+								.map(|source| vec![source]),
+						)
 					}
 					Ok(clipboard::Content::Text(text)) => {
 						self.messaging.pasted_text = Some((paste.channel, paste.target, text));
+						None
 					}
-					Ok(clipboard::Content::File(source))
-						if upload_allowed
-							&& can_attach
-							&& upload_channel == Some(paste.channel) =>
-					{
-						if let Err(error) = self.uploads.select_pasted(
+					Ok(clipboard::Content::File(files)) if attach => Some(Ok(files)),
+					Ok(clipboard::Content::File(_)) => {
+						Some(Err("Attaching files is unavailable here"))
+					}
+					Err(error) => Some(Err(error)),
+				};
+				if let Some(files) = files
+					&& let Err(error) = files.and_then(|files| {
+						self.uploads.select_pasted(
 							paste.generation,
-							paste.channel,
-							source,
+							paste_scope,
+							files,
 							self.runtime.handle(),
 							&ctx,
-						) {
-							self.messaging.toasts.push(ui::design::Level::Error, error);
-						}
-					}
-					Ok(clipboard::Content::File(..)) => self.messaging.toasts.push(
-						ui::design::Level::Error,
-						"Attaching files is unavailable here",
-					),
-					Err(error) => self.messaging.toasts.push(ui::design::Level::Error, error),
+						)
+					}) {
+					self.messaging.toasts.push(ui::design::Level::Error, error);
 				}
+			} else if creation && paste.generation == state.generation {
+				self.messaging.toasts.push(
+					ui::design::Level::Error,
+					"Paste cancelled; focus the message and paste again",
+				);
 			}
 			self.clipboard = None;
 		}
@@ -7590,9 +7645,9 @@ impl eframe::App for Desktop {
 			self.uploads.cancel();
 		}
 		self.uploads.poll(
-			self.state.generation,
-			upload_channel,
-			self.state.user.is_some() && self.state.gateway_connected,
+			state.generation,
+			scope,
+			state.user.is_some() && state.gateway_connected,
 			&ctx,
 		);
 		// A dismissed, expired or refused check releases the upload still waiting on it, so
@@ -7638,11 +7693,12 @@ impl eframe::App for Desktop {
 				&& !self.confirming_logout
 				&& !self.messaging.has_edit_in(upload_channel)
 				&& !self.downloads.is_active()
-				&& let Some(channel) = upload_channel.filter(|channel| Some(*channel) == target)
-			{
+				&& let Some(scope) = scope.filter(|scope| {
+					Some(*scope) == target && self.messaging.can_stage_in(&self.state, *scope)
+				}) {
 				if let Err(error) = self.uploads.start_drop(
 					self.state.generation,
-					channel,
+					scope,
 					self.runtime.handle(),
 					&ctx,
 					dropped,
@@ -8017,7 +8073,7 @@ impl eframe::App for Desktop {
 				self.notifications.notify();
 			}
 			if let Some(index) = self.messaging.host_attachment_requested.take()
-				&& let Some(channel) = self.messaging.attachment_channel
+				&& let Some(ui::AttachmentScope::Channel(channel)) = self.messaging.attachment_scope
 				&& self.state.showing(channel)
 				&& self.state.can_send_to(channel)
 				&& !self.uploads.busy()
@@ -8126,19 +8182,19 @@ impl eframe::App for Desktop {
 				}
 			}
 			if std::mem::take(&mut self.messaging.attach_requested)
-				&& let Some(channel) = self.messaging.attachment_target(&self.state, None)
-				&& (self.state.can_attach_to(channel) || self.state.can_attach_post(channel))
+				&& let Some(scope) = self.messaging.attachment_target(&self.state, None)
+				&& self.messaging.can_stage_in(&self.state, scope)
 			{
 				let state = &self.state;
 				self.uploads.follow_conversation(
 					state.generation,
-					Some(channel),
+					Some(scope),
 					state.gateway_connected,
-					|channel| state.can_view(channel),
+					|scope| self.messaging.keep_attachment_scope(state, scope),
 				);
 				if let Err(error) = self.uploads.start_choose(
 					state.generation,
-					channel,
+					scope,
 					self.runtime.handle(),
 					&ctx,
 					self.window.clone(),
@@ -8422,6 +8478,9 @@ impl eframe::App for Desktop {
 				ctx.request_repaint_after(due - now);
 			}
 			commands.extend(self.state.take_preload_retries());
+			if let Some(opening) = self.messaging.thread_opening.take() {
+				self.send_thread_opening(opening);
+			}
 			for command in commands {
 				self.command(command);
 			}

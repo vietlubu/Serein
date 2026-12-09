@@ -2215,6 +2215,18 @@ impl State {
 	pub fn prepare_text_send_to(&mut self, channel: Id, content: &str) -> Option<Command> {
 		self.prepare_message_content(channel, &[], None, true, Some(content), None)
 	}
+	/// Queue an opening message in the new thread using its own permissions and attachment batch.
+	pub fn prepare_thread_opening(
+		&mut self,
+		thread: Id,
+		content: &str,
+		filenames: &[&str],
+	) -> Option<Command> {
+		if !self.is_thread_channel(thread) || !self.showing(thread) {
+			return None;
+		}
+		self.prepare_message_content(thread, filenames, None, true, Some(content), None)
+	}
 	/// Queue a thread composer draft without consuming the parent conversation's draft or reply.
 	pub fn prepare_thread_send(
 		&mut self,
