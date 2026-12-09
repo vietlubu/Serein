@@ -67,6 +67,12 @@ impl ThreadPaneUi {
 		self.origin = Some(origin);
 	}
 
+	pub fn restore_opening(&mut self, thread: Id, content: String) {
+		if self.thread == Some(thread) && self.draft.is_empty() {
+			self.draft = content;
+		}
+	}
+
 	/// The peeked thread and its unsent text (set aside while editing a message), if any.
 	pub fn unsent(&self) -> Option<(Id, &str)> {
 		let text = if self.editing.is_some() {
@@ -170,9 +176,17 @@ impl ThreadPaneUi {
 						ui.spacing_mut().item_spacing.x = 4.0;
 						close = icons::button(
 							ui,
-							icons::Icon::Close,
+							if host.thread_create.is_open(state) {
+								icons::Icon::ArrowLeft
+							} else {
+								icons::Icon::Close
+							},
 							28.0,
-							&crate::i18n::translate("thread-pane-close"),
+							&crate::i18n::translate(if host.thread_create.is_open(state) {
+								"setup-back"
+							} else {
+								"thread-pane-close"
+							}),
 						)
 						.clicked();
 						let shortcuts = host.shortcuts_available(state);

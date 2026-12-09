@@ -36,7 +36,7 @@ impl Desktop {
 		for (custom_id, uploads) in &mut self.interaction_files.fields {
 			uploads.poll(
 				self.state.generation,
-				scope.map(|(_, _, channel)| channel),
+				scope.map(|(_, _, channel)| ui::AttachmentScope::Channel(channel)),
 				allowed,
 				ctx,
 			);
@@ -103,7 +103,7 @@ impl Desktop {
 		self.messaging.set_interaction_files(&custom_id, vec![]);
 		if let Err(error) = uploads.start_choose(
 			generation,
-			channel,
+			ui::AttachmentScope::Channel(channel),
 			self.runtime.handle(),
 			ctx,
 			self.window.clone(),

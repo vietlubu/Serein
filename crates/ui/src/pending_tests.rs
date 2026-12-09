@@ -454,7 +454,10 @@ fn staged_viewer_closes_before_decoding_a_shifted_file_or_another_conversation()
 		attachment_files: vec![("same.png".into(), 12), ("same.png".into(), 12)],
 		attachment_keys: vec![10, 11],
 		attachment_view_open: Some(0),
-		attachment_view_scope: Some((state.generation, state.selected)),
+		attachment_view_scope: Some((
+			state.generation,
+			state.selected.map(crate::AttachmentScope::Channel),
+		)),
 		attachment_view_file: Some(("same.png".into(), 12, Some(10))),
 		..Default::default()
 	};
@@ -467,7 +470,10 @@ fn staged_viewer_closes_before_decoding_a_shifted_file_or_another_conversation()
 	assert!(ui.attachment_view_open.is_none());
 	assert!(ui.attachment_view_image.is_none());
 	ui.attachment_view_open = Some(0);
-	ui.attachment_view_scope = Some((state.generation, state.selected));
+	ui.attachment_view_scope = Some((
+		state.generation,
+		state.selected.map(crate::AttachmentScope::Channel),
+	));
 	ui.attachment_view_file = Some(("same.png".into(), 12, Some(11)));
 	state.generation += 1;
 	ui.validate_attachment_view(&state);
