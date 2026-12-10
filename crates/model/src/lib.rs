@@ -24,6 +24,7 @@ pub use graphics::{GpuPreference, GraphicsApi};
 pub use network_bypass::{NetworkBypass, NetworkBypassMode};
 mod time_format;
 pub use time_format::TimeFormat;
+pub mod ai;
 pub mod guild_folders;
 pub mod inbox;
 pub mod message_options;
