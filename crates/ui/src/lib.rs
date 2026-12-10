@@ -507,10 +507,7 @@ pub struct MessagingUi {
 	pub time_format: model::TimeFormat,
 	/// Translation target code; `None` follows the interface language.
 	pub translation_language: Option<String>,
-	pub translation_engine: model::translation::TranslationEngine,
-	/// OpenAI-compatible chat completions endpoint and model.
-	pub translation_endpoint: String,
-	pub translation_model: String,
+	pub ai: model::ai::Preferences,
 	/// API key typed in Settings; moved into a request on Save, never persisted here.
 	translation_key_draft: zeroize::Zeroizing<String>,
 	translation_key_request: Option<translation::KeyRequest>,

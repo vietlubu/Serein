@@ -407,13 +407,21 @@ and `/sticker [query]` open the existing picker. Failed app submissions expose t
 error and retain fields behind Edit again; retries require another explicit submission.
 `/summary [count]` reads the newest 1–500 messages (default 200) of the selected channel,
 thread or DM through the documented `GET /channels/{channel}/messages` route, in pages of 100
-(at most 2 MiB fetched). It pipes a plain transcript of at most 200 KiB to the locally installed
-`omp` CLI with its `smol` model role. Tools are refused and the run has no session; the call ends
-after 150 s. The answer appears as a private "Only you can see this" row. Nothing is sent to
-Discord or saved, and the row is dropped when you switch channels. Running the command is your
-consent to send that history to your own `omp` and its model provider. Serein finds `omp` on
-`PATH`, `~/.bun/bin`, `~/.local/bin`, `/opt/homebrew/bin` or `/usr/local/bin`. Commands
-invoked from the thread pane use the open thread as their conversation.
+(at most 2 MiB fetched). Settings → AI Providers selects OMP or an OpenAI-compatible
+Chat Completions API, with a model for each. OMP defaults to `@smol` and receives a transcript
+of at most 200 KiB via stdin. The CLI starts without a session and has a 150 s deadline.
+Serein disables built-in tools and configures MCP calls to require user approval.
+The OpenAI-compatible client sends the same bounded transcript as a user message over HTTPS
+(or HTTP on loopback), with a separate system prompt and a 60 s deadline. It follows no redirects
+and uses only the configured API key. Running `/summary` authorizes sending those messages to
+the selected provider. The answer stays in memory as a private row in its original conversation.
+Serein finds `omp` on `PATH`, `~/.bun/bin`, `~/.local/bin`, `/opt/homebrew/bin` or `/usr/local/bin`.
+Commands invoked from the thread pane use the open thread as their conversation.
+
+The explicit Globe action sends only the selected message to Google Translate, OMP or the
+OpenAI-compatible API. Translation and summary can use different providers and models. They
+share the OpenAI-compatible endpoint and stored API key. The Google Translate web endpoint is
+unofficial, and live delivery to configured AI providers is unverified.
 
 Application discovery uses the unofficial normal-account
 `GET /guilds/{guild}/application-command-index` route for guild conversations and

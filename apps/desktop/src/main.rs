@@ -1,6 +1,7 @@
 #![cfg_attr(target_os = "windows", windows_subsystem = "windows")]
 #[cfg(feature = "demo")]
 mod access_marks_demo;
+mod ai;
 mod app_settings;
 mod audio;
 mod avatars;
@@ -1277,8 +1278,8 @@ struct Desktop {
 	log_open_refused: bool,
 	/// A diagnostics file being written after the owner picked a destination.
 	diagnostics_save: Option<std::sync::mpsc::Receiver<Option<Result<std::path::PathBuf, ()>>>>,
-	/// The running `/summary` worker: conversation, request and its answer.
-	summary: Option<(model::Id, u64, summary::Answer)>,
+	/// The provider selected at submission and the progress of that request.
+	summary: Option<summary::Run>,
 	/// The running Globe translation: message, content fingerprint and its answer.
 	translation: Option<(model::Id, u64, translation::Answer)>,
 	translation_key: Option<translation::KeyAnswer>,
@@ -3303,32 +3304,56 @@ impl Desktop {
 			self.diagnostics_save = None;
 		}
 	}
-	/// Hands loaded `/summary` history to one `omp` worker and posts its answer privately.
+	/// Sends the loaded transcript using the provider selected when the command was submitted.
 	fn sync_summary(&mut self, ctx: &egui::Context) {
-		if self.summary.is_none()
-			&& let Some(loaded) = self.state.take_summary_messages()
-		{
+		let Some(mut run) = self.summary.take() else {
+			return;
+		};
+		if run.generation != self.state.generation || !self.state.summary_running(run.channel) {
+			return;
+		}
+		if let summary::Work::Loading(provider) = run.work {
+			let Some(loaded) = self.state.take_summary_messages() else {
+				run.work = summary::Work::Loading(provider);
+				self.summary = Some(run);
+				return;
+			};
 			let transcript = summary::transcript(&self.state, loaded.channel, &loaded.messages);
-			drop(loaded.messages);
-			self.summary = Some((
-				loaded.channel,
-				loaded.request,
-				summary::spawn(transcript, loaded.instruction, ctx.clone()),
+			run.work = summary::Work::Running(summary::spawn(
+				self.runtime.handle(),
+				ctx.clone(),
+				transcript,
+				loaded.instruction,
+				provider,
+				self.state.demo || self.fixture_only,
 			));
 		}
-		let Some((channel, request, receiver)) = &self.summary else {
+		let summary::Work::Running(receiver) = &run.work else {
 			return;
 		};
 		let result = match receiver.try_recv() {
 			Ok(result) => result,
-			Err(std::sync::mpsc::TryRecvError::Empty) => return,
-			Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("omp could not be started."),
+			Err(std::sync::mpsc::TryRecvError::Empty) => {
+				self.summary = Some(run);
+				return;
+			}
+			Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("ai-error-request"),
 		};
-		let (channel, request) = (*channel, *request);
-		self.summary = None;
-		let result =
-			result.map(|text| summary::reply(channel, request, self.state.user.as_ref(), &text));
-		self.state.finish_summary(channel, request, result);
+		if let Err(error) = result {
+			self.messaging
+				.toasts
+				.push(ui::design::Level::Error, ui::i18n::translate_if_key(error));
+		}
+		let result = result.map(|text| {
+			summary::reply(
+				run.channel,
+				run.request,
+				self.state.user.as_ref(),
+				run.provider,
+				&text,
+			)
+		});
+		self.state.finish_summary(run.channel, run.request, result);
 	}
 	/// Runs the one Globe translation and API-key change the UI allows in flight.
 	fn sync_translation(&mut self, ctx: &egui::Context) {
@@ -3338,12 +3363,10 @@ impl Desktop {
 			let answer = translation::spawn(
 				self.runtime.handle(),
 				ctx,
-				self.state.demo,
+				self.state.demo || self.fixture_only,
 				request.text,
 				self.messaging.translation_target(),
-				self.messaging.translation_engine,
-				self.messaging.translation_endpoint.clone(),
-				self.messaging.translation_model.clone(),
+				self.messaging.ai.clone(),
 			);
 			self.translation = Some((request.message, request.content, answer));
 		}
@@ -3367,7 +3390,7 @@ impl Desktop {
 			self.translation_key = Some(translation::spawn_key(
 				self.runtime.handle(),
 				ctx,
-				self.state.demo,
+				self.state.demo || self.fixture_only,
 				request,
 			));
 		}
@@ -4205,6 +4228,17 @@ impl Desktop {
 	}
 
 	fn command(&mut self, command: Command) {
+		if let Command::SummaryHistory {
+			channel, request, ..
+		} = &command
+		{
+			self.summary = Some(summary::Run::new(
+				self.state.generation,
+				*channel,
+				*request,
+				&self.messaging.ai,
+			));
+		}
 		// The offline preview has no one to tell.
 		if matches!(command, Command::Typing { .. }) && (self.state.demo || self.fixture_only) {
 			return;

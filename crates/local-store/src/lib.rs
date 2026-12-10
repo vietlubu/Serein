@@ -172,12 +172,8 @@ pub struct AppPreferences {
 	pub time_format: model::TimeFormat,
 	/// Translation target code; `None` follows the interface language, as in older preferences.
 	pub translation_language: Option<String>,
-	/// Service used by the Globe action; older preferences deserialize with Google.
-	pub translation_engine: model::translation::TranslationEngine,
-	/// OpenAI-compatible chat completions URL; older preferences get the OpenAI default.
-	pub translation_endpoint: String,
-	/// Model name sent to the OpenAI-compatible endpoint.
-	pub translation_model: String,
+	#[serde(flatten)]
+	pub ai: model::ai::Preferences,
 	/// Owner opt-in diagnostic log; older preferences deserialize with logging off.
 	pub diagnostics_log: diagnostics::Level,
 	/// First-run setup finished or skipped; absent in older preferences, so existing installs
@@ -246,9 +242,7 @@ impl Default for AppPreferences {
 			image_cache: Default::default(),
 			time_format: Default::default(),
 			translation_language: None,
-			translation_engine: Default::default(),
-			translation_endpoint: "https://api.openai.com/v1/chat/completions".into(),
-			translation_model: "gpt-4o-mini".into(),
+			ai: Default::default(),
 			diagnostics_log: diagnostics::Level::Off,
 			setup_done: false,
 			network_bypass: Default::default(),
@@ -272,8 +266,7 @@ impl AppPreferences {
 		self.window_geometry.is_none_or(WindowGeometry::is_valid)
 			&& tag(&self.language)
 			&& tag(&self.translation_language)
-			&& self.translation_endpoint.len() <= 1024
-			&& self.translation_model.len() <= 512
+			&& self.ai.is_valid()
 			&& self.transparency <= 100
 			&& self.blur <= 100
 			&& self.input_percent <= 200
@@ -2502,6 +2495,40 @@ mod tests {
 		}
 		std::fs::remove_dir_all(root).unwrap();
 	}
+	#[test]
+	fn ai_preferences_keep_legacy_translation_settings_and_save_separate_models() {
+		let mut preferences: AppPreferences = serde_json::from_str(
+			r#"{
+			"translation_engine": "openai-compatible",
+			"translation_language": "vi",
+			"translation_endpoint": "https://example.invalid/v1/chat/completions",
+			"translation_model": "translation-model"
+		}"#,
+		)
+		.unwrap();
+		assert_eq!(
+			preferences.ai.translation_engine,
+			model::translation::TranslationEngine::OpenAiCompatible
+		);
+		assert_eq!(preferences.translation_language.as_deref(), Some("vi"));
+		assert_eq!(
+			preferences.ai.endpoint,
+			"https://example.invalid/v1/chat/completions"
+		);
+		assert_eq!(preferences.ai.translation_model, "translation-model");
+		assert_eq!(preferences.ai.summary_provider, model::ai::Provider::Omp);
+		assert_eq!(preferences.ai.summary_omp_model, "@smol");
+		preferences.ai.summary_provider = model::ai::Provider::OpenAiCompatible;
+		preferences.ai.summary_model = "summary-model".into();
+		preferences.ai.translation_omp_model = "@translate".into();
+		preferences.ai.summary_omp_model = "@summary".into();
+		let store = LocalStore::initialize(Connection::open_in_memory().unwrap()).unwrap();
+		store.save_app_preferences(&preferences).unwrap();
+		assert_eq!(store.app_preferences().unwrap(), preferences);
+		preferences.ai.summary_model = "x".repeat(513);
+		assert!(store.save_app_preferences(&preferences).is_err());
+	}
+
 	#[test]
 	fn app_preferences_round_trip_and_reject_invalid_replacement() {
 		let store = LocalStore::initialize(Connection::open_in_memory().unwrap()).unwrap();

@@ -6,7 +6,7 @@ pub const DEFAULT_COUNT: u16 = 200;
 pub const MAX_COUNT: u16 = 500;
 /// Fetched-page budget; stays well under `MAX_EVENT_BYTES` (4 MiB), which would stop the connection.
 pub const MAX_BYTES: usize = 2 << 20;
-/// Author id of local omp rows; the wire rejects id 0, so no Discord message carries it.
+/// Author id of local summary rows; the wire rejects id 0, so no Discord message carries it.
 pub const AUTHOR: Id = Id(0);
 const MAX_REPLIES: usize = 16;
 const MAX_REPLY_BYTES: usize = 512 * 1024;
@@ -21,7 +21,7 @@ pub struct Summary {
 	instruction: String,
 	/// History read in flight.
 	reading: bool,
-	/// omp answers kept across conversation switches, oldest first.
+	/// Summary answers kept across conversation switches, oldest first.
 	replies: Vec<Message>,
 }
 
@@ -97,7 +97,7 @@ impl State {
 					messages,
 					instruction: std::mem::take(&mut summary.instruction),
 				});
-				"Summarizing with omp…"
+				"ai-summary-running"
 			}
 			Ok(_) => {
 				summary.pending = None;
@@ -116,7 +116,7 @@ impl State {
 	pub fn take_summary_messages(&mut self) -> Option<Loaded> {
 		self.summary.loaded.take()
 	}
-	/// Frees a slot whose history read died with its connection; an omp run already holding
+	/// Frees a slot whose history read died with its connection; a provider run already holding
 	/// the history keeps going and still answers.
 	pub(crate) fn cancel_summary_read(&mut self) {
 		if self.summary.reading {
@@ -154,7 +154,7 @@ impl State {
 				}
 				replies.push(message);
 			}
-			Ok(_) => self.status = "omp returned an invalid summary.",
+			Ok(_) => self.status = "ai-error-response",
 			Err(error) => self.status = error,
 		}
 		self.revision += 1;
@@ -162,7 +162,7 @@ impl State {
 	pub fn summary_replies(&self) -> &[Message] {
 		&self.summary.replies
 	}
-	/// A summary of `channel` is loading history or waiting for omp.
+	/// A summary of `channel` is loading history or waiting for the provider.
 	pub fn summary_running(&self, channel: Id) -> bool {
 		self.summary.pending.is_some_and(|(c, _)| c == channel)
 	}
