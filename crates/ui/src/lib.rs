@@ -5190,7 +5190,13 @@ impl MessagingUi {
                                 can_attach && state.freshness != Freshness::Unavailable,
                             )
                         {
-                            self.request_paste(state, AttachmentPaste { target: composer_id, text: Some(text), image: None, selection: true });
+                            self.request_paste(state, AttachmentPaste {
+                                channel,
+                                target: composer_id,
+                                text: Some(text),
+                                image: None,
+                                selection: true,
+                            });
                         }
                         let rich_layout = &mut self.composer_layout;
                         let selection = text_menu::selection_for_menu(ctx, composer_id);
