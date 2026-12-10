@@ -2441,7 +2441,7 @@ pub(crate) fn debug_reservation_check(runtime: &tokio::runtime::Handle) {
 		uploads
 			.select_pasted(
 				1,
-				Channel(Id(2)),
+				AttachmentScope::Channel(Id(2)),
 				vec![Source::pasted_text("synthetic".into()).unwrap()],
 				runtime,
 				&context
@@ -2456,7 +2456,7 @@ pub(crate) fn debug_reservation_check(runtime: &tokio::runtime::Handle) {
 		uploads
 			.select_pasted(
 				1,
-				Channel(Id(2)),
+				AttachmentScope::Channel(Id(2)),
 				vec![Source::pasted_text("synthetic".into()).unwrap()],
 				runtime,
 				&context

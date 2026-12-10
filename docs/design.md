@@ -112,9 +112,8 @@ only while such a palette is active.
   reactions → Translate → Add Reaction → Edit → Reply → More. Shift hides quick reactions and More
   and exposes Copy ID/Link, Mark Unread, Pin, Reply, Translate, Add Reaction, Edit, Forward, then a
   red Delete. Right-click and Shift+F10 retain the full menu in either mode. Copy message stays in
-  that menu. Translate hands at most 2 KiB of the selected text to the ordinary external-link
-  confirmation flow for Google Translate in the user's browser; Serein does not make a translation
-  request itself. A bookmark is not shown because Serein has no bookmark store/service path.
+  that menu. Translate sends the selected message to the provider selected in Settings → AI Providers.
+  The same page configures `/summary` and has shared OpenAI-compatible endpoint and key controls.
 - Composer: rounded `raised` bar with attach (+), placeholder `Message #channel`, emoji picker
   and send icons; a character counter appears within 200 characters of the limit.
   Typing `@game` offers a game-search option. Selecting it leaves an `@game` filter chip
