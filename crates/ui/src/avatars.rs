@@ -2205,6 +2205,10 @@ impl Avatars {
 	) {
 		if ui.is_rect_visible(rect) {
 			if user.id == client_core::summary::AUTHOR {
+				if user.name != "omp" {
+					crate::design::paint_avatar(ui, &user.name, size, rect);
+					return;
+				}
 				const KEY: &str = "omp-logo";
 				if !self.textures.contains_key(KEY)
 					&& !self.attempts.get(KEY).is_some_and(|(_, failed)| *failed)
