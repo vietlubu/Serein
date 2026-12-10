@@ -1,4 +1,4 @@
-//! The translation API key lives only in the OS credential store; no plaintext fallback.
+//! The shared OpenAI-compatible API key lives only in the OS credential store; no plaintext fallback.
 use crate::{ACCOUNT, CredentialError, entry, forget_entry};
 use zeroize::Zeroizing;
 
