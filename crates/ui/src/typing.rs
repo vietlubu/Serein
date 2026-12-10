@@ -66,14 +66,19 @@ fn segments(state: &State, channel: Id, now: Instant) -> Option<Vec<(String, Opt
 	if state.selected != Some(channel) {
 		return None;
 	}
-	let omp = state.summary_running(channel);
-	let mut names = if omp {
-		// omp has no Discord id; snowflake 0 is never a member, so it keeps the default strong color.
-		vec![("omp".to_owned(), Id(0))]
-	} else {
-		Vec::new()
-	};
-	let mut count = usize::from(omp);
+	let mut out = typing_segments(state, channel, now).unwrap_or_default();
+	if state.summary_running(channel) {
+		if !out.is_empty() {
+			out.push((" · ".into(), None));
+		}
+		out.push((crate::i18n::translate("ai-summary-running"), None));
+	}
+	(!out.is_empty()).then_some(out)
+}
+
+fn typing_segments(state: &State, channel: Id, now: Instant) -> Option<Vec<(String, Option<Id>)>> {
+	let mut names = Vec::new();
+	let mut count = 0;
 	for user in state.typing_users(now) {
 		count += 1;
 		if names.len() < 3
@@ -238,7 +243,7 @@ pub(super) fn overlay(
 	});
 	let frame = std::time::Duration::from_millis(80);
 	if state.summary_running(channel) {
-		// omp has no deadline; the worker's answer repaints and ends it.
+		// The provider's answer repaints and ends the indicator.
 		if animate {
 			ui.ctx().request_repaint_after(frame);
 		}

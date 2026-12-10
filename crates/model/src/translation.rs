@@ -6,14 +6,16 @@ pub enum TranslationEngine {
 	#[default]
 	Google,
 	OpenAiCompatible,
+	Omp,
 }
 impl TranslationEngine {
-	pub const ALL: [Self; 2] = [Self::Google, Self::OpenAiCompatible];
+	pub const ALL: [Self; 3] = [Self::Google, Self::OpenAiCompatible, Self::Omp];
 	/// Stable storage key; unknown keys from a newer build fall back to [`Self::Google`].
 	fn key(self) -> &'static str {
 		match self {
 			Self::Google => "google",
 			Self::OpenAiCompatible => "openai-compatible",
+			Self::Omp => "omp",
 		}
 	}
 }
