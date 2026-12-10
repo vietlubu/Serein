@@ -38,6 +38,7 @@ enum Page {
 	Keybinds,
 	/// Display language and clock style.
 	LanguageTime,
+	AiProviders,
 	Storage,
 	Updates,
 	Extensions,
@@ -45,7 +46,7 @@ enum Page {
 }
 impl Page {
 	/// Every page in sidebar order; the narrow-window page picker lists them the same way.
-	const ALL: [Self; 18] = [
+	const ALL: [Self; 19] = [
 		Self::Quick,
 		Self::Account,
 		Self::Profile,
@@ -58,6 +59,7 @@ impl Page {
 		Self::Chat,
 		Self::LanguageTime,
 		Self::Activity,
+		Self::AiProviders,
 		Self::General,
 		Self::Keybinds,
 		Self::Network,
@@ -89,6 +91,7 @@ impl Page {
 				Self::Chat,
 				Self::LanguageTime,
 				Self::Activity,
+				Self::AiProviders,
 			],
 		),
 		(
@@ -135,6 +138,7 @@ impl Page {
 			Self::Appearance
 				| Self::Accessibility
 				| Self::LanguageTime
+				| Self::AiProviders
 				| Self::General
 				| Self::Network
 				| Self::Updates
@@ -153,6 +157,7 @@ impl Page {
 			Self::General => "page-general",
 			Self::Network => "page-network",
 			Self::LanguageTime => "page-language-time",
+			Self::AiProviders => "page-ai-providers",
 			Self::Appearance => "page-appearance",
 			Self::Chat => "page-chat",
 			Self::MessagingPermissions => "page-messaging-permissions",
@@ -178,6 +183,7 @@ impl Page {
 			Self::General => "description-general",
 			Self::Network => "description-network",
 			Self::LanguageTime => "description-language-time",
+			Self::AiProviders => "description-ai-providers",
 			Self::Appearance => "description-appearance",
 			Self::Chat => "description-chat",
 			Self::MessagingPermissions => "description-messaging-permissions",
@@ -226,8 +232,9 @@ impl Page {
 			Self::Voice => {
 				"voice video camera preview audio microphone speakers devices volume gain noise suppression push to talk confirm switch switching calls call leave join"
 			}
-			Self::LanguageTime => {
-				"language time clock 12 hour 24 hour am pm format locale translation"
+			Self::LanguageTime => "language time clock 12 hour 24 hour am pm format locale",
+			Self::AiProviders => {
+				"ai provider openai omp model endpoint api key translate translation summary"
 			}
 			Self::Storage => "data privacy local storage clear cache drafts credentials",
 			Self::Updates => {
@@ -243,6 +250,25 @@ impl Page {
 			|| self.label(language).to_lowercase().contains(query)
 			|| self.description(language).to_lowercase().contains(query)
 	}
+}
+
+fn ai_provider_choices<T: Copy + PartialEq, const N: usize>(
+	ui: &mut egui::Ui,
+	language: Language,
+	selected: &mut T,
+	choices: [(T, &'static str); N],
+) {
+	for (value, key) in choices {
+		if design::radio_row(ui, *selected == value, &language.text(key), None).clicked() {
+			*selected = value;
+		}
+	}
+}
+
+fn ai_model_field(ui: &mut egui::Ui, language: Language, model: &mut String) {
+	design::row(ui, &language.text("translation-model-label"), None, |ui| {
+		design::input(ui, egui::TextEdit::singleline(model).char_limit(128))
+	});
 }
 
 fn gpu_label(language: Language, preference: model::GpuPreference) -> String {
@@ -708,6 +734,10 @@ impl MessagingUi {
 			Page::Network => {
 				self.network_settings(ui);
 				&[Page::Updates]
+			}
+			Page::AiProviders => {
+				self.ai_provider_settings(ui);
+				&[]
 			}
 			Page::LanguageTime => {
 				self.language_time_settings(ui);
@@ -1263,7 +1293,6 @@ impl MessagingUi {
 				}
 			}
 		});
-		self.translation_settings(ui);
 		let format = (self.time_format, self.language);
 		if self.settings.language_time_format != Some(format) {
 			crate::local_time::set_format(self.time_format, self.language);
@@ -1271,7 +1300,8 @@ impl MessagingUi {
 		}
 	}
 
-	fn translation_settings(&mut self, ui: &mut egui::Ui) {
+	fn ai_provider_settings(&mut self, ui: &mut egui::Ui) {
+		use model::ai::Provider;
 		use model::translation::{LANGUAGES, TranslationEngine, language as target};
 		let language = self.language;
 		let title = language.text("translation-group");
@@ -1299,33 +1329,49 @@ impl MessagingUi {
 						}
 					});
 			});
-			let google = language.text("translation-engine-google-description");
-			for (engine, key, detail) in [
-				(
-					TranslationEngine::Google,
-					"translation-engine-google",
-					Some(google.as_str()),
-				),
-				(
-					TranslationEngine::OpenAiCompatible,
-					"translation-engine-openai",
-					None,
-				),
-			] {
-				if design::radio_row(
-					ui,
-					self.translation_engine == engine,
-					&language.text(key),
-					detail,
-				)
-				.clicked()
-				{
-					self.translation_engine = engine;
+			ai_provider_choices(
+				ui,
+				language,
+				&mut self.ai.translation_engine,
+				[
+					(TranslationEngine::Google, "translation-engine-google"),
+					(TranslationEngine::Omp, "ai-provider-omp"),
+					(
+						TranslationEngine::OpenAiCompatible,
+						"translation-engine-openai",
+					),
+				],
+			);
+			match self.ai.translation_engine {
+				TranslationEngine::Google => {
+					design::hint(ui, &language.text("translation-engine-google-description"));
+				}
+				TranslationEngine::Omp => {
+					ai_model_field(ui, language, &mut self.ai.translation_omp_model)
+				}
+				TranslationEngine::OpenAiCompatible => {
+					ai_model_field(ui, language, &mut self.ai.translation_model)
 				}
 			}
-			if self.translation_engine != TranslationEngine::OpenAiCompatible {
-				return;
-			}
+		});
+		design::group(ui, &language.text("ai-summary-group"), |ui| {
+			design::hint(ui, &language.text("ai-summary-description"));
+			ai_provider_choices(
+				ui,
+				language,
+				&mut self.ai.summary_provider,
+				[
+					(Provider::Omp, "ai-provider-omp"),
+					(Provider::OpenAiCompatible, "translation-engine-openai"),
+				],
+			);
+			let model = match self.ai.summary_provider {
+				Provider::Omp => &mut self.ai.summary_omp_model,
+				Provider::OpenAiCompatible => &mut self.ai.summary_model,
+			};
+			ai_model_field(ui, language, model);
+		});
+		design::group(ui, &language.text("translation-engine-openai"), |ui| {
 			design::row(
 				ui,
 				&language.text("translation-endpoint-label"),
@@ -1333,27 +1379,26 @@ impl MessagingUi {
 				|ui| {
 					design::input(
 						ui,
-						egui::TextEdit::singleline(&mut self.translation_endpoint).char_limit(256),
+						egui::TextEdit::singleline(&mut self.ai.endpoint).char_limit(256),
 					)
 				},
 			);
-			design::row(ui, &language.text("translation-model-label"), None, |ui| {
-				design::input(
-					ui,
-					egui::TextEdit::singleline(&mut self.translation_model).char_limit(128),
-				)
-			});
+
 			let label = language.text("translation-key-label");
 			let description = language.text("translation-key-description");
 			design::row(ui, &label, Some(&description), |ui| {
-				let mut edit = egui::TextEdit::singleline(&mut *self.translation_key_draft)
-					.password(true)
-					.char_limit(4096)
-					.id_salt("translation-key")
-					.show(ui);
+				let input = design::input(
+					ui,
+					egui::TextEdit::singleline(&mut *self.translation_key_draft)
+						.password(true)
+						.char_limit(4096)
+						.id_salt("translation-key"),
+				);
 				// Password masking still records raw text in egui's persistent undo history.
-				edit.state.clear_undoer();
-				edit.state.store(ui.ctx(), edit.response.id);
+				if let Some(mut edit) = egui::TextEdit::load_state(ui.ctx(), input.id) {
+					edit.clear_undoer();
+					edit.store(ui.ctx(), input.id);
+				}
 			});
 			ui.add_enabled_ui(!self.translation_key_busy, |ui| {
 				ui.horizontal(|ui| {

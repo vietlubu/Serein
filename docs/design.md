@@ -149,9 +149,8 @@ only while such a palette is active.
   reactions → Translate → Add Reaction → Edit → Reply → More. Shift hides quick reactions and More
   and exposes Copy ID/Link, Mark Unread, Pin, Reply, Translate, Add Reaction, Edit, Forward, then a
   red Delete. Right-click and Shift+F10 retain the full menu in either mode. Copy Text stays in
-  that menu. Translate hands at most 2 KiB of the selected text to the ordinary external-link
-  confirmation flow for Google Translate in the user's browser; Serein does not make a translation
-  request itself. A bookmark is not shown because Serein has no bookmark store/service path.
+  that menu. Translate sends the selected message to the provider selected in Settings → AI Providers.
+  The same page configures `/summary` and has shared OpenAI-compatible endpoint and key controls.
 - GIF, sticker and emoji picker: pill tabs, one search field and a footer naming what the pointer is
   on. Stickers sit four to a row under collapsible server sections, with a rail that jumps to each;
   people who can manage a server's stickers get an Add Sticker tile.
