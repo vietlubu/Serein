@@ -68,7 +68,7 @@ pub(super) const ALL: &[Descriptor] = &[
 	Descriptor {
 		command: Builtin::Summary,
 		name: "summary",
-		description: "Privately summarize recent messages with omp.",
+		description: "Privately summarize recent messages.",
 		usage: "/summary [count] [instruction]",
 	},
 	Descriptor {
