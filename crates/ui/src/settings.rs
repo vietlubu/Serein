@@ -1214,7 +1214,9 @@ impl MessagingUi {
 				|ui| {
 					design::input(
 						ui,
-						egui::TextEdit::singleline(&mut self.ai.endpoint).char_limit(256),
+						egui::TextEdit::singleline(&mut self.ai.endpoint)
+							.hint_text("https://api.openai.com/v1")
+							.char_limit(256),
 					)
 				},
 			)
