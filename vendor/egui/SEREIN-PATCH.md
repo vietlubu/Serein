@@ -53,6 +53,7 @@ with #8885, so those three patches were dropped when moving to this revision.
 | 0032 | Serein | `egui` | `InputState::scroll_anchor` scrolls the innermost `ScrollArea` at a point (or the one it names), wherever the pointer is; a press in a margin finds the closest area on its layer within 64 points. Serein's middle-click autoscroll drives any scroll area through it. |
 | 0033 | Serein | `egui-wgpu` | Surface sizes are clamped to the adapter's max texture dimension, so a bogus resize extent cannot panic `Surface::configure`. |
 | 0034 | Serein | `egui` | A `ScrollArea` rubber-band spring ends once the content grows or an explicit offset brings the offset back within bounds, so its velocity no longer coasts as a fling; described below. |
+| 0035 | Serein | `egui` | A label at the edge of a multi-label selection contributes only its selected characters to Copy. |
 
 ## Serein patch: RTL shaping metadata
 
@@ -108,10 +109,11 @@ widget that already copied in the pass (a focused text edit with a selection) ke
 clipboard. `is_dragging` and `selection_rect` let Serein scroll the timeline while a selection
 is dragged past its edge and keep right-clicks outside the shown selection for their own menus.
 
-Unordered labels keep upstream behavior. Serein's bidi selection engine (`crates/ui/src/select`)
-is separate and unchanged. Limit: Copy pressed in the same pass a drag moves an end past a
-label that the drag rules skip (a centered rule outside the selection's column) uses that
-pass's shown text, as upstream does.
+Patch 0035 skips empty ranges at the edges of a selection across labels, whether ordered or
+unordered. A single clicked label still supports upstream's whole-label copy shortcut.
+Serein's bidi selection engine (`crates/ui/src/select`) is separate. Limit: Copy pressed in the
+same pass a drag moves an end past a label that the drag rules skip (a centered rule outside
+the selection's column) uses that pass's shown text, as upstream does.
 
 ## Serein patch: label selection as AccessKit focus
 
@@ -261,7 +263,7 @@ Layout, shaping and atlas budgeting are unchanged.
 
 ## Serein patch: rubber-band spring ends at the edge
 
-Patch 0033: `ScrollArea` remembers whether last frame's step left the offset springing back
+Patch 0034: `ScrollArea` remembers whether last frame's step left the offset springing back
 past the edge (`State::springing`). If the content grows or the app sets
 `vertical_scroll_offset` before the spring arrives, the offset is back within bounds; the
 spring's velocity is then dropped instead of coasting as a fling. Serein's timeline sets the
