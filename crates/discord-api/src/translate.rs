@@ -161,7 +161,7 @@ pub async fn complete(
 	if prompt.len() > MAX_TEXT_BYTES || text.len() > MAX_INPUT_BYTES {
 		return Err(Error::TooLong);
 	}
-	let endpoint = validate_endpoint(endpoint)?;
+	let endpoint = completion_endpoint(endpoint)?;
 	let model = model.trim();
 	if model.is_empty() || model.len() > 512 || model.chars().any(char::is_control) {
 		return Err(Error::InvalidEndpoint);
@@ -184,6 +184,17 @@ pub async fn complete(
 		.await
 		.map_err(|_| Error::Network)?;
 	parse_openai(&read(response).await?)
+}
+
+fn completion_endpoint(endpoint: &str) -> Result<url::Url, Error> {
+	let mut url = validate_endpoint(endpoint)?;
+	if url.path().trim_end_matches('/').ends_with("/v1") {
+		url.path_segments_mut()
+			.map_err(|_| Error::InvalidEndpoint)?
+			.pop_if_empty()
+			.extend(["chat", "completions"]);
+	}
+	Ok(url)
 }
 
 fn parse_openai(body: &[u8]) -> Result<String, Error> {
@@ -220,17 +231,19 @@ pub async fn list_models(endpoint: &str, key: &str) -> Result<Vec<String>, Error
 fn models_endpoint(endpoint: &str) -> Result<url::Url, Error> {
 	let mut url = validate_endpoint(endpoint)?;
 	let path = url.path();
-	if !path
-		.strip_suffix('/')
-		.unwrap_or(path)
-		.ends_with("/chat/completions")
-	{
+	let path = path.trim_end_matches('/');
+	let legacy = path.ends_with("/chat/completions");
+	if !legacy && !path.ends_with("/v1") {
 		return Err(Error::InvalidEndpoint);
 	}
 	let mut segments = url
 		.path_segments_mut()
 		.map_err(|_| Error::InvalidEndpoint)?;
-	segments.pop_if_empty().pop().pop().push("models");
+	segments.pop_if_empty();
+	if legacy {
+		segments.pop().pop();
+	}
+	segments.push("models");
 	drop(segments);
 	Ok(url)
 }
@@ -321,6 +334,30 @@ mod tests {
 		}
 	}
 
+	#[test]
+	fn base_and_legacy_endpoints_resolve_without_losing_prefix_or_query() {
+		for endpoint in [
+			"https://example.test/gateway/v1?version=1",
+			"https://example.test/gateway/v1/?version=1",
+			"https://example.test/gateway/v1/chat/completions?version=1",
+		] {
+			assert_eq!(
+				completion_endpoint(endpoint).unwrap().as_str(),
+				"https://example.test/gateway/v1/chat/completions?version=1"
+			);
+			assert_eq!(
+				models_endpoint(endpoint).unwrap().as_str(),
+				"https://example.test/gateway/v1/models?version=1"
+			);
+		}
+		assert_eq!(
+			completion_endpoint("https://example.test/custom")
+				.unwrap()
+				.as_str(),
+			"https://example.test/custom"
+		);
+	}
+
 	async fn serve(response: String) -> (String, tokio::task::JoinHandle<String>) {
 		let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
 		let endpoint = format!(
@@ -366,7 +403,8 @@ mod tests {
 			body.len()
 		))
 		.await;
-		let endpoint = endpoint.replace("/v1/", "/gateway/v1/") + "/?api-version=demo";
+		let endpoint =
+			endpoint.replace("/v1/chat/completions", "/gateway/v1/") + "?api-version=demo";
 		assert_eq!(
 			list_models(&endpoint, "synthetic-key").await,
 			Ok(vec!["team/a".into(), "team/z".into()])
@@ -407,11 +445,13 @@ mod tests {
 			body.len()
 		))
 		.await;
+		let endpoint = endpoint.strip_suffix("/chat/completions").unwrap();
 		assert_eq!(
-			openai("Hello", "fr", "Français", &endpoint, "m", "sk-test").await,
+			openai("Hello", "fr", "Français", endpoint, "m", "sk-test").await,
 			Ok("Bonjour".to_owned())
 		);
 		let request = server.await.unwrap();
+		assert!(request.starts_with("POST /v1/chat/completions HTTP/1.1\r\n"));
 		assert!(
 			request
 				.to_ascii_lowercase()

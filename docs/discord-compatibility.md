@@ -424,8 +424,9 @@ share the OpenAI-compatible endpoint and stored API key. The Google Translate we
 unofficial, and live delivery to configured AI providers is unverified.
 
 **Load models** in Settings → AI Providers explicitly fetches the OpenAI-compatible model
-catalog. It replaces `/chat/completions` with `/models` on the configured URL, retaining the
-API path prefix and query. The request uses the stored API key and the same HTTPS or loopback
+catalog. Configure an API base URL ending in `/v1`. Serein appends `/models` for the catalog
+and `/chat/completions` for requests. Previously saved full completion URLs remain supported.
+The API path prefix and query are retained. The request uses the stored API key and the same HTTPS or loopback
 transport rules as completions. It sends no conversation data. Up to 2,048 unique model IDs
 are retained in memory for the two independent searchable pickers. Both features still accept
 a manually entered model ID, including for endpoints without a model catalog.

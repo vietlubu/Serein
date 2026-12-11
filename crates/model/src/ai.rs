@@ -28,7 +28,7 @@ impl Default for Preferences {
 	fn default() -> Self {
 		Self {
 			translation_engine: TranslationEngine::default(),
-			endpoint: "https://api.openai.com/v1/chat/completions".into(),
+			endpoint: "https://api.openai.com/v1".into(),
 			translation_model: "gpt-4o-mini".into(),
 			translation_omp_model: "@smol".into(),
 			summary_provider: Provider::default(),
