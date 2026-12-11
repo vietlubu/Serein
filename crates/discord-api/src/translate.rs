@@ -202,6 +202,63 @@ fn parse_openai(body: &[u8]) -> Result<String, Error> {
 	Ok(text.to_owned())
 }
 
+/// Lists models from the same provider and API path as the chat completions endpoint.
+pub async fn list_models(endpoint: &str, key: &str) -> Result<Vec<String>, Error> {
+	let endpoint = models_endpoint(endpoint)?;
+	if key.is_empty() {
+		return Err(Error::MissingKey);
+	}
+	let response = client(Duration::from_secs(20))?
+		.get(endpoint.as_str())
+		.bearer_auth(key)
+		.send()
+		.await
+		.map_err(|_| Error::Network)?;
+	parse_models(&read(response).await?)
+}
+
+fn models_endpoint(endpoint: &str) -> Result<url::Url, Error> {
+	let mut url = validate_endpoint(endpoint)?;
+	let path = url.path();
+	if !path
+		.strip_suffix('/')
+		.unwrap_or(path)
+		.ends_with("/chat/completions")
+	{
+		return Err(Error::InvalidEndpoint);
+	}
+	let mut segments = url
+		.path_segments_mut()
+		.map_err(|_| Error::InvalidEndpoint)?;
+	segments.pop_if_empty().pop().pop().push("models");
+	drop(segments);
+	Ok(url)
+}
+
+fn parse_models(body: &[u8]) -> Result<Vec<String>, Error> {
+	const MAX_MODELS: usize = 2048;
+	let value: serde_json::Value =
+		serde_json::from_slice(body).map_err(|_| Error::InvalidResponse)?;
+	let entries = value["data"].as_array().ok_or(Error::InvalidResponse)?;
+	let mut models = std::collections::BTreeSet::new();
+	for entry in entries {
+		let Some(id) = entry["id"].as_str() else {
+			continue;
+		};
+		if !id.is_empty() && id.len() <= 512 && id == id.trim() && !id.chars().any(char::is_control)
+		{
+			models.insert(id);
+			if models.len() > MAX_MODELS {
+				return Err(Error::ResponseLimit);
+			}
+		}
+	}
+	if models.is_empty() && !entries.is_empty() {
+		return Err(Error::InvalidResponse);
+	}
+	Ok(models.into_iter().map(str::to_owned).collect())
+}
+
 #[cfg(test)]
 mod tests {
 	use super::*;
@@ -287,7 +344,7 @@ mod tests {
 							line.strip_prefix("content-length: ")
 								.and_then(|s| s.parse::<usize>().ok())
 						})
-						.unwrap();
+						.unwrap_or(0);
 					if request.len() >= at + 4 + size {
 						break;
 					}
@@ -298,6 +355,48 @@ mod tests {
 			String::from_utf8_lossy(&request).into_owned()
 		});
 		(endpoint, server)
+	}
+
+	#[tokio::test]
+	async fn model_catalog_uses_the_provider_api_path_and_saved_key() {
+		let body =
+			r#"{"data":[{"id":"team/z"},{"id":"team/a"},{"id":"team/z"},{"id":"bad\nmodel"}]}"#;
+		let (endpoint, server) = serve(format!(
+			"HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{body}",
+			body.len()
+		))
+		.await;
+		let endpoint = endpoint.replace("/v1/", "/gateway/v1/") + "/?api-version=demo";
+		assert_eq!(
+			list_models(&endpoint, "synthetic-key").await,
+			Ok(vec!["team/a".into(), "team/z".into()])
+		);
+		let request = server.await.unwrap();
+		assert!(request.starts_with("GET /gateway/v1/models?api-version=demo HTTP/1.1\r\n"));
+		assert!(
+			request
+				.to_ascii_lowercase()
+				.contains("authorization: bearer synthetic-key")
+		);
+		assert!(request.ends_with("\r\n\r\n"));
+		assert_eq!(
+			models_endpoint("https://example.test/custom-completion"),
+			Err(Error::InvalidEndpoint)
+		);
+	}
+
+	#[test]
+	fn model_catalog_distinguishes_empty_malformed_and_oversized_lists() {
+		assert_eq!(parse_models(br#"{"data":[]}"#), Ok(Vec::new()));
+		assert_eq!(
+			parse_models(br#"{"data":[{"name":"bad"}]}"#),
+			Err(Error::InvalidResponse)
+		);
+		let entries = (0..2049)
+			.map(|index| serde_json::json!({"id": format!("model-{index}")}))
+			.collect::<Vec<_>>();
+		let body = serde_json::to_vec(&serde_json::json!({"data": entries})).unwrap();
+		assert_eq!(parse_models(&body), Err(Error::ResponseLimit));
 	}
 
 	#[tokio::test]

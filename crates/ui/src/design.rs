@@ -3036,6 +3036,29 @@ impl Select {
 		ui: &mut egui::Ui,
 		add_contents: impl FnOnce(&mut egui::Ui) -> R,
 	) -> egui::InnerResponse<Option<R>> {
+		let height = self.height;
+		self.show_popup(ui, egui::PopupCloseBehavior::CloseOnClick, |ui, _| {
+			egui::ScrollArea::vertical()
+				.max_height(height)
+				.auto_shrink([false, true])
+				.show(ui, |ui| {
+					ui.with_layout(
+						egui::Layout::top_down_justified(egui::Align::LEFT),
+						add_contents,
+					)
+					.inner
+				})
+				.inner
+		})
+	}
+
+	/// Lets a picker keep controls such as search outside its scrolling list.
+	pub(crate) fn show_popup<R>(
+		self,
+		ui: &mut egui::Ui,
+		close_behavior: egui::PopupCloseBehavior,
+		add_contents: impl FnOnce(&mut egui::Ui, bool) -> R,
+	) -> egui::InnerResponse<Option<R>> {
 		let p = palette(ui);
 		let width = self
 			.width
@@ -3104,6 +3127,7 @@ impl Select {
 			);
 		}
 		let inner = egui::Popup::menu(&response)
+			.close_behavior(close_behavior)
 			.width(width)
 			.gap(6.0)
 			.frame(
@@ -3134,17 +3158,7 @@ impl Select {
 				visuals.widgets.active.fg_stroke.color = p.text_strong;
 				ui.spacing_mut().button_padding = egui::vec2(10.0, 8.0);
 				ui.spacing_mut().item_spacing.y = 2.0;
-				egui::ScrollArea::vertical()
-					.max_height(self.height)
-					.auto_shrink([false, true])
-					.show(ui, |ui| {
-						ui.with_layout(
-							egui::Layout::top_down_justified(egui::Align::LEFT),
-							add_contents,
-						)
-						.inner
-					})
-					.inner
+				add_contents(ui, !open)
 			})
 			.map(|inner| inner.inner);
 		egui::InnerResponse::new(inner, response)

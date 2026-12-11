@@ -36,6 +36,41 @@ pub async fn load_key() -> Result<zeroize::Zeroizing<String>, &'static str> {
 		.ok_or("ai-error-missing-key")
 }
 
+pub type ModelAnswer = std::sync::mpsc::Receiver<Result<Vec<String>, &'static str>>;
+
+pub fn spawn_models(
+	runtime: &tokio::runtime::Handle,
+	ctx: &eframe::egui::Context,
+	endpoint: String,
+	demo: bool,
+) -> ModelAnswer {
+	let (send, receive) = std::sync::mpsc::sync_channel(1);
+	let ctx = ctx.clone();
+	runtime.spawn(async move {
+		let result = if demo {
+			Ok(
+				["gpt-4o-mini", "synthetic-summary", "synthetic-translation"]
+					.into_iter()
+					.map(str::to_owned)
+					.collect(),
+			)
+		} else {
+			match load_key().await {
+				Ok(key) => discord_api::translate::list_models(&endpoint, &key)
+					.await
+					.map_err(|error| match error {
+						Error::InvalidEndpoint => "ai-models-endpoint",
+						_ => error_label(error),
+					}),
+				Err(error) => Err(error),
+			}
+		};
+		let _ = send.send(result);
+		ctx.request_repaint();
+	});
+	receive
+}
+
 fn error_label(error: Error) -> &'static str {
 	match error {
 		Error::TooLong => "translation-error-too-long",

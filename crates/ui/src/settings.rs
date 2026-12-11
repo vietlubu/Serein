@@ -10,6 +10,9 @@ pub(super) struct Settings {
 	page: Page,
 	query: String,
 	language_time_format: Option<(model::TimeFormat, Language)>,
+	ai_models: ModelCatalog,
+	translation_model_picker: ModelPicker,
+	summary_model_picker: ModelPicker,
 	pub(super) editor: crate::profile_edit::Editor,
 	pub(super) notifications: crate::notification_settings::Navigation,
 	pub(super) messaging_permissions: crate::messaging_permissions::Navigation,
@@ -220,6 +223,122 @@ fn ai_model_field(ui: &mut egui::Ui, language: Language, model: &mut String) {
 	design::row(ui, &language.text("translation-model-label"), None, |ui| {
 		design::input(ui, egui::TextEdit::singleline(model).char_limit(128))
 	});
+}
+
+#[derive(Default)]
+struct ModelCatalog {
+	requested: bool,
+	loading: bool,
+	models: Vec<String>,
+	status: Option<&'static str>,
+}
+
+impl ModelCatalog {
+	fn clear(&mut self) {
+		self.models.clear();
+		self.status = None;
+	}
+}
+
+#[derive(Default)]
+struct ModelPicker {
+	query: String,
+	manual: bool,
+}
+
+impl ModelPicker {
+	fn show(
+		&mut self,
+		ui: &mut egui::Ui,
+		language: Language,
+		id: &str,
+		model: &mut String,
+		models: &[String],
+	) {
+		if self.manual || models.is_empty() {
+			ai_model_field(ui, language, model);
+			if !models.is_empty() && design::text_action(ui, "ai-models-choose").clicked() {
+				self.manual = false;
+			}
+			return;
+		}
+		design::row(ui, &language.text("translation-model-label"), None, |ui| {
+			let width = ui.available_width().min(360.0);
+			let label = if model.is_empty() {
+				language.text("ai-models-choose")
+			} else {
+				model.clone()
+			};
+			design::Select::from_id_salt(id)
+				.selected_text(label)
+				.width(width)
+				.show_popup(
+					ui,
+					egui::PopupCloseBehavior::CloseOnClickOutside,
+					|ui, opening| {
+						ui.set_width((width - 12.0).max(36.0));
+						if opening {
+							self.query.clear();
+						}
+						let search = design::input(
+							ui,
+							egui::TextEdit::singleline(&mut self.query)
+								.hint_text(language.text("ai-models-search"))
+								.char_limit(128),
+						);
+						if opening {
+							search.request_focus();
+						}
+						let query = self.query.trim().to_lowercase();
+						let matches: Vec<_> = models
+							.iter()
+							.filter(|id| query.is_empty() || id.to_lowercase().contains(&query))
+							.collect();
+						if matches.is_empty() {
+							design::hint(ui, "ai-models-no-match");
+						} else {
+							let mut list = egui::ScrollArea::vertical()
+								.max_height(224.0)
+								.auto_shrink([false, true]);
+							if search.changed() || opening {
+								list = list.vertical_scroll_offset(0.0);
+							}
+							let enter = (search.has_focus() || search.lost_focus())
+								&& ui.input(|input| input.key_pressed(egui::Key::Enter));
+							let mut picked = enter.then_some(matches[0]);
+							list.show_rows(ui, 28.0, matches.len(), |ui, visible| {
+								for &name in &matches[visible] {
+									let choice = ui
+										.push_id(name, |ui| {
+											ui.add_sized(
+												[ui.available_width(), 28.0],
+												egui::Button::selectable(
+													model.as_str() == name.as_str(),
+													name,
+												)
+												.truncate(),
+											)
+										})
+										.inner
+										.on_hover_text(name);
+									if choice.clicked() {
+										picked = Some(name);
+									}
+								}
+							});
+							if let Some(picked) = picked {
+								model.clone_from(picked);
+								ui.close();
+							}
+						}
+						if design::text_action(ui, "ai-models-manual").clicked() {
+							self.manual = true;
+							ui.close();
+						}
+					},
+				);
+		});
+	}
 }
 
 fn gpu_label(language: Language, preference: model::GpuPreference) -> String {
@@ -999,6 +1118,7 @@ impl MessagingUi {
 		use model::ai::Provider;
 		use model::translation::{LANGUAGES, TranslationEngine, language as target};
 		let language = self.language;
+		let catalog = &mut self.settings.ai_models;
 		let title = language.text("translation-group");
 		design::group(ui, &title, |ui| {
 			let label = language.text("translation-language-label");
@@ -1045,7 +1165,13 @@ impl MessagingUi {
 					ai_model_field(ui, language, &mut self.ai.translation_omp_model)
 				}
 				TranslationEngine::OpenAiCompatible => {
-					ai_model_field(ui, language, &mut self.ai.translation_model)
+					self.settings.translation_model_picker.show(
+						ui,
+						language,
+						"translation-model",
+						&mut self.ai.translation_model,
+						&catalog.models,
+					);
 				}
 			}
 		});
@@ -1060,14 +1186,19 @@ impl MessagingUi {
 					(Provider::OpenAiCompatible, "translation-engine-openai"),
 				],
 			);
-			let model = match self.ai.summary_provider {
-				Provider::Omp => &mut self.ai.summary_omp_model,
-				Provider::OpenAiCompatible => &mut self.ai.summary_model,
-			};
-			ai_model_field(ui, language, model);
+			match self.ai.summary_provider {
+				Provider::Omp => ai_model_field(ui, language, &mut self.ai.summary_omp_model),
+				Provider::OpenAiCompatible => self.settings.summary_model_picker.show(
+					ui,
+					language,
+					"summary-model",
+					&mut self.ai.summary_model,
+					&catalog.models,
+				),
+			}
 		});
 		design::group(ui, &language.text("translation-engine-openai"), |ui| {
-			design::row(
+			if design::row(
 				ui,
 				&language.text("translation-endpoint-label"),
 				None,
@@ -1077,7 +1208,12 @@ impl MessagingUi {
 						egui::TextEdit::singleline(&mut self.ai.endpoint).char_limit(256),
 					)
 				},
-			);
+			)
+			.changed()
+			{
+				catalog.clear();
+				ui.ctx().request_repaint();
+			}
 
 			let label = language.text("translation-key-label");
 			let description = language.text("translation-key-description");
@@ -1095,8 +1231,9 @@ impl MessagingUi {
 					edit.store(ui.ctx(), input.id);
 				}
 			});
-			ui.add_enabled_ui(!self.translation_key_busy, |ui| {
-				ui.horizontal(|ui| {
+			let available = !self.translation_key_busy && !catalog.loading && !catalog.requested;
+			ui.add_enabled_ui(available, |ui| {
+				ui.horizontal_wrapped(|ui| {
 					let filled = !self.translation_key_draft.trim().is_empty();
 					if ui
 						.add_enabled_ui(filled, |ui| {
@@ -1114,9 +1251,63 @@ impl MessagingUi {
 					{
 						self.translation_key_request = Some(crate::translation::KeyRequest::Forget);
 					}
+					if ui
+						.add_enabled_ui(
+							self.translation_key_request.is_none()
+								&& !self.ai.endpoint.trim().is_empty(),
+							|ui| design::button(ui, "ai-models-load", design::ButtonKind::Outline),
+						)
+						.inner
+						.clicked()
+					{
+						catalog.requested = true;
+						catalog.status = None;
+						ui.ctx().request_repaint();
+					}
 				});
 			});
+			if catalog.loading || catalog.requested {
+				design::hint(ui, "ai-models-loading");
+			} else if let Some(status) = catalog.status {
+				design::hint(ui, status);
+			} else if !catalog.models.is_empty() {
+				design::hint(ui, "ai-models-loaded");
+			}
 		});
+	}
+
+	pub fn take_ai_model_request(&mut self) -> Option<String> {
+		let catalog = &mut self.settings.ai_models;
+		if !std::mem::take(&mut catalog.requested) {
+			return None;
+		}
+		catalog.loading = true;
+		Some(self.ai.endpoint.trim().to_owned())
+	}
+
+	pub fn finish_ai_model_request(
+		&mut self,
+		endpoint: &str,
+		result: Result<Vec<String>, &'static str>,
+	) {
+		let catalog = &mut self.settings.ai_models;
+		catalog.loading = false;
+		if self.ai.endpoint.trim() != endpoint {
+			return;
+		}
+		match result {
+			Ok(models) => {
+				catalog.status = models.is_empty().then_some("ai-models-empty");
+				catalog.models = models;
+				self.settings.translation_model_picker.manual = false;
+				self.settings.summary_model_picker.manual = false;
+			}
+			Err(error) => catalog.status = Some(error),
+		}
+	}
+
+	pub(super) fn clear_ai_model_catalog(&mut self) {
+		self.settings.ai_models.clear();
 	}
 
 	/// Open at login and start minimised; shared by Settings > General and setup.
@@ -2353,6 +2544,96 @@ pub(crate) fn theme_preference_cards(ui: &mut egui::Ui) {
 	});
 	if let Some(preference) = chosen {
 		ui.ctx().set_theme(preference);
+	}
+}
+
+#[cfg(test)]
+mod ai_tests {
+	use super::*;
+
+	fn text_position(output: &egui::FullOutput, text: &str) -> Option<egui::Pos2> {
+		fn find(shape: &egui::Shape, text: &str) -> Option<egui::Pos2> {
+			match shape {
+				egui::Shape::Text(shape) if shape.galley.text() == text => {
+					Some(shape.pos + shape.galley.rect.center().to_vec2())
+				}
+				egui::Shape::Vec(shapes) => shapes.iter().find_map(|shape| find(shape, text)),
+				_ => None,
+			}
+		}
+		output
+			.shapes
+			.iter()
+			.find_map(|shape| find(&shape.shape, text))
+	}
+
+	#[test]
+	fn loaded_models_can_be_searched_and_selected_for_one_feature() {
+		let ctx = egui::Context::default();
+		let mut view = MessagingUi::default();
+		view.ai.summary_provider = model::ai::Provider::OpenAiCompatible;
+		view.ai.translation_engine = model::translation::TranslationEngine::OpenAiCompatible;
+		view.ai.summary_model = "summary-before".into();
+		view.ai.translation_model = "translation-before".into();
+		let frame = |view: &mut MessagingUi, events| {
+			ctx.run_ui(
+				egui::RawInput {
+					screen_rect: Some(egui::Rect::from_min_size(
+						egui::Pos2::ZERO,
+						egui::vec2(800.0, 1000.0),
+					)),
+					events,
+					..Default::default()
+				},
+				|ui| view.ai_provider_settings(ui),
+			)
+		};
+		let click = |view: &mut MessagingUi, label: &str| {
+			let output = frame(view, vec![]);
+			let pos = text_position(&output, label).expect("visible control");
+			output.drop_without_applying_deltas();
+			for pressed in [true, false] {
+				frame(
+					view,
+					vec![
+						egui::Event::PointerMoved(pos),
+						egui::Event::PointerButton {
+							pos,
+							button: egui::PointerButton::Primary,
+							pressed,
+							modifiers: egui::Modifiers::NONE,
+						},
+					],
+				)
+				.drop_without_applying_deltas();
+			}
+		};
+		click(&mut view, &crate::i18n::translate("ai-models-load"));
+		let endpoint = view.take_ai_model_request().expect("clicked load models");
+		view.finish_ai_model_request(
+			&endpoint,
+			Ok(vec!["test/alpha".into(), "test/summarizer".into()]),
+		);
+		click(&mut view, "summary-before");
+		frame(&mut view, vec![]).drop_without_applying_deltas();
+		let output = frame(&mut view, vec![egui::Event::Text("SUM".into())]);
+		assert!(text_position(&output, "test/summarizer").is_some());
+		assert!(text_position(&output, "test/alpha").is_none());
+		output.drop_without_applying_deltas();
+		click(&mut view, "test/summarizer");
+		assert_eq!(view.ai.summary_model, "test/summarizer");
+		assert_eq!(view.ai.translation_model, "translation-before");
+	}
+
+	#[test]
+	fn model_catalog_ignores_a_reply_for_the_previous_endpoint() {
+		let mut view = MessagingUi::default();
+		view.settings.ai_models.requested = true;
+		let previous = view.take_ai_model_request().unwrap();
+		view.ai.endpoint = "https://elsewhere.example/v1/chat/completions".into();
+		view.finish_ai_model_request(&previous, Ok(vec!["old-model".into()]));
+		assert!(view.settings.ai_models.models.is_empty());
+		assert!(!view.settings.ai_models.loading);
 	}
 }
 

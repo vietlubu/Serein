@@ -1283,6 +1283,7 @@ struct Desktop {
 	/// The running Globe translation: message, content fingerprint and its answer.
 	translation: Option<(model::Id, u64, translation::Answer)>,
 	translation_key: Option<translation::KeyAnswer>,
+	ai_models: Option<(String, ai::ModelAnswer)>,
 	account_presences: std::collections::BTreeMap<model::Id, model::OwnPresence>,
 	presence_load_pending: bool,
 	deferred_connect: Option<(SessionSecret, bool)>,
@@ -3011,6 +3012,7 @@ impl Desktop {
 			summary: None,
 			translation: None,
 			translation_key: None,
+			ai_models: None,
 			account_presences: std::collections::BTreeMap::new(),
 			presence_load_pending,
 			deferred_connect: None,
@@ -3402,6 +3404,28 @@ impl Desktop {
 			};
 			self.translation_key = None;
 			self.messaging.finish_translation_key(result);
+		}
+	}
+	fn sync_ai_models(&mut self, ctx: &egui::Context) {
+		if self.ai_models.is_none()
+			&& let Some(endpoint) = self.messaging.take_ai_model_request()
+		{
+			let receiver = ai::spawn_models(
+				self.runtime.handle(),
+				ctx,
+				endpoint.clone(),
+				self.state.demo || self.fixture_only,
+			);
+			self.ai_models = Some((endpoint, receiver));
+		}
+		if let Some((_, receiver)) = &self.ai_models {
+			let result = match receiver.try_recv() {
+				Ok(result) => result,
+				Err(std::sync::mpsc::TryRecvError::Empty) => return,
+				Err(std::sync::mpsc::TryRecvError::Disconnected) => Err("ai-error-request"),
+			};
+			let (endpoint, _) = self.ai_models.take().expect("model request in flight");
+			self.messaging.finish_ai_model_request(&endpoint, result);
 		}
 	}
 	fn save_app_preferences(&mut self) {
@@ -6131,6 +6155,7 @@ impl Desktop {
 		self.sync_diagnostics_save(ctx);
 		self.sync_summary(ctx);
 		self.sync_translation(ctx);
+		self.sync_ai_models(ctx);
 		let mut results = Vec::new();
 		if let Some(store) = &mut self.store {
 			for _ in 0..4 {

@@ -1132,6 +1132,9 @@ impl MessagingUi {
 	}
 	pub fn finish_translation_key(&mut self, result: Result<&'static str, &'static str>) {
 		self.translation_key_busy = false;
+		if result.is_ok() {
+			self.clear_ai_model_catalog();
+		}
 		match result {
 			Ok(key) => self
 				.toasts
