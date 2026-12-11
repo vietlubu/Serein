@@ -4923,6 +4923,7 @@ mod tests {
 		images: crate::avatars::Avatars,
 		revealed: u32,
 		clock: f64,
+		ordered: bool,
 	}
 
 	impl MessageLinkTestUi {
@@ -4934,6 +4935,7 @@ mod tests {
 				images: crate::avatars::Avatars::default(),
 				revealed: 0,
 				clock: 0.0,
+				ordered: false,
 			}
 		}
 
@@ -4958,6 +4960,9 @@ mod tests {
 				},
 				|ui| {
 					let mut surface = crate::select::Surface::new(ui, "message-link-body");
+					if self.ordered {
+						surface = surface.ordered(1, 2);
+					}
 					self.parsed.show_references(
 						ui,
 						&mut opening,
@@ -5067,6 +5072,83 @@ mod tests {
 					assert_eq!(opening.as_deref(), Some(target), "{source} via {key:?}");
 					output.drop_without_applying_deltas();
 				}
+			}
+		}
+	}
+
+	#[test]
+	fn dragging_over_a_link_copies_only_the_selected_text() {
+		let url = "https://example.com/a-long-link/another-segment/end";
+		let below = "Below the link";
+		for (source, label, width, ordered) in [
+			(format!("{url}\n{below}"), url, 200.0, true),
+			(
+				format!("[Read more]({url})\n{below}"),
+				"Read more",
+				500.0,
+				false,
+			),
+		] {
+			let mut ui = MessageLinkTestUi::new(&source);
+			ui.ordered = ordered;
+			ui.frame(width, vec![]).0.drop_without_applying_deltas();
+			let (output, _) = ui.frame(width, vec![]);
+			let link = message_link_text(&output, label).expect("rendered link");
+			let first = link
+				.galley
+				.rows
+				.first()
+				.unwrap()
+				.rect_without_leading_space();
+			let last = link
+				.galley
+				.rows
+				.last()
+				.unwrap()
+				.rect_without_leading_space();
+			let following = message_link_text(&output, below).expect("rendered next line");
+			let following_row = following
+				.galley
+				.rows
+				.last()
+				.unwrap()
+				.rect_without_leading_space();
+			let start = link.pos + egui::vec2(first.left() + 0.5, first.center().y);
+			let after_link = link.pos + egui::vec2(last.right() + 1.0, last.center().y);
+			let after_below =
+				following.pos + egui::vec2(following_row.right() - 0.5, following_row.center().y);
+			output.drop_without_applying_deltas();
+			let button = |pos, pressed| egui::Event::PointerButton {
+				pos,
+				button: egui::PointerButton::Primary,
+				pressed,
+				modifiers: egui::Modifiers::NONE,
+			};
+			for (end, expected) in [
+				(after_link, label.to_owned()),
+				(after_below, format!("{label}\n{below}")),
+			] {
+				for events in [
+					vec![egui::Event::PointerMoved(start), button(start, true)],
+					vec![egui::Event::PointerMoved(end)],
+					vec![button(end, false)],
+				] {
+					let (output, opening) = ui.frame(width, events);
+					assert!(opening.is_none());
+					output.drop_without_applying_deltas();
+				}
+				let (output, _) = ui.frame(width, vec![egui::Event::Copy]);
+				let copied =
+					output
+						.platform_output
+						.commands
+						.iter()
+						.find_map(|command| match command {
+							egui::OutputCommand::CopyText(text) => Some(text.as_str()),
+							_ => None,
+						});
+				assert_eq!(copied, Some(expected.as_str()), "{source:?}");
+				output.drop_without_applying_deltas();
 			}
 		}
 	}
