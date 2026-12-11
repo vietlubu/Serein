@@ -2986,6 +2986,34 @@ impl TimelineView {
 			TargetReveal::Center
 		});
 	}
+
+	pub(super) fn append_reply_preview(
+		&mut self,
+		ui: &egui::Ui,
+		state: &State,
+		original: &Message,
+		preview: &mut egui::text::LayoutJob,
+	) -> Vec<crate::markdown::PreviewEmoji> {
+		let source = crate::mentions::MentionSource {
+			state,
+			channel: original.channel,
+		};
+		let formatted = self.formatted.get(original.id, &original.content);
+		queue_missing_channel_reference(
+			&mut self.channel_reference_load,
+			formatted,
+			state,
+			u32::MAX,
+		);
+		formatted.append_inline_preview(
+			preview,
+			ui,
+			&original.mentions,
+			Some(&source),
+			crate::mentions::known_roles(state, original.channel),
+			&state.channels,
+		)
+	}
 	/// Render the message timeline using a default scroll session (test helper).
 	#[cfg(test)]
 	pub fn show(
@@ -4201,31 +4229,12 @@ impl TimelineView {
 																},
 															);
 														} else {
-															let source =
-																crate::mentions::MentionSource {
-																	state,
-																	channel: original.channel,
-																};
-															let formatted = self
-																.formatted
-																.get(reply, &original.content);
-															queue_missing_channel_reference(
-																&mut self.channel_reference_load,
-																formatted,
-																state,
-																u32::MAX,
-															);
-															preview_emojis = formatted
-																.append_inline_preview(
-																	&mut preview,
+															preview_emojis = self
+																.append_reply_preview(
 																	ui,
-																	&original.mentions,
-																	Some(&source),
-																	crate::mentions::known_roles(
-																		state,
-																		original.channel,
-																	),
-																	&state.channels,
+																	state,
+																	original,
+																	&mut preview,
 																);
 														}
 													} else {

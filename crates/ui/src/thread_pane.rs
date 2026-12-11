@@ -1085,9 +1085,7 @@ impl ThreadPaneUi {
 						});
 					return;
 				}
-				if let Some(reply) = message.reply_to.filter(|_| message.kind != 46) {
-					self.reply_preview(ui, state, avatars, message, reply, thread);
-				}
+				self.reply_preview(ui, state, avatars, timeline, message, thread);
 				ui.horizontal_top(|ui| {
 					ui.spacing_mut().item_spacing.x = 12.0;
 					avatars.show_plain(ui, &message.author, 40.0, state.demo);
@@ -1146,10 +1144,13 @@ impl ThreadPaneUi {
 		ui: &mut egui::Ui,
 		state: &State,
 		avatars: &mut crate::avatars::Avatars,
+		timeline: &mut TimelineView,
 		message: &Message,
-		reply: Id,
 		thread: Id,
 	) {
+		let Some(reply) = message.reply_to.filter(|_| message.kind != 46) else {
+			return;
+		};
 		let colors = design::palette(ui);
 		crate::timeline::reference_row(ui, |ui| {
 			if message.reply_deleted {
@@ -1176,23 +1177,47 @@ impl ThreadPaneUi {
 					)
 					.color(colors.muted),
 				);
+				let mut preview = egui::text::LayoutJob::default();
 				let text = if crate::embeds::has_spoilers(original) {
-					RichText::new("Spoiler")
+					Some(RichText::new("Spoiler"))
 				} else if !original.attachments.is_empty() && original.content.trim().is_empty() {
-					RichText::new(crate::i18n::translate(
-						"timeline-show-with-scroll-click-to-see-attachment",
+					Some(
+						RichText::new(crate::i18n::translate(
+							"timeline-show-with-scroll-click-to-see-attachment",
+						))
+						.italics(),
+					)
+				} else if original.is_system() {
+					Some(RichText::new(
+						crate::i18n::message_text(original).replace('\n', " "),
 					))
-					.italics()
 				} else {
-					RichText::new(crate::i18n::message_text(original).replace('\n', " "))
+					None
 				};
-				let label = ui
-					.add(
+				let label = if let Some(text) = text {
+					ui.add(
 						egui::Label::new(text.size(13.0).color(colors.muted))
 							.truncate()
 							.sense(egui::Sense::click()),
 					)
-					.on_hover_cursor(egui::CursorIcon::PointingHand);
+				} else {
+					let emojis = timeline.append_reply_preview(ui, state, original, &mut preview);
+					let accessible =
+						crate::markdown::Formatted::inline_preview_text(&preview, &emojis);
+					let (pos, galley, response) = egui::Label::new(preview)
+						.truncate()
+						.sense(egui::Sense::click())
+						.layout_in_ui(ui);
+					response.widget_info(|| {
+						egui::WidgetInfo::labeled(egui::Role::Link, ui.is_enabled(), &accessible)
+					});
+					ui.painter().galley(pos, galley.clone(), colors.muted);
+					crate::markdown::Formatted::paint_inline_preview_emojis(
+						ui, pos, &galley, &emojis,
+					);
+					response
+				}
+				.on_hover_cursor(egui::CursorIcon::PointingHand);
 				if label.clicked() || avatar.clicked() {
 					self.jump = Some(reply);
 				}
@@ -1607,4 +1632,70 @@ fn place_caret(ctx: &egui::Context, id: egui::Id, cursor: usize) {
 		)));
 	edit.store(ctx, id);
 	ctx.memory_mut(|memory| memory.request_focus(id));
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn reply_preview_names_a_user_mentioned_in_the_thread_original() {
+		let mut state = test_support::demo_state();
+		let thread = state
+			.channels
+			.iter()
+			.find(|channel| channel.kind == 11 && channel.parent_id == state.selected)
+			.unwrap()
+			.id;
+		let Some(Command::ThreadPane { request, .. }) = state.open_thread_pane(thread) else {
+			panic!("fixture thread should open in the pane");
+		};
+		let mut original = test_support::message(81_000, thread);
+		let mut mentioned = original.author.clone();
+		mentioned.id = Id(81_001);
+		mentioned.name = "Synthetic Mention".into();
+		let mut participant = test_support::message(81_003, thread);
+		participant.author.id = Id(81_004);
+		participant.author.name = "Account Name".into();
+		participant.author_nick = Some("Thread Nick".into());
+		original.content = "Hi <@81001> and <@81004>".into();
+		original.mentions = vec![mentioned];
+		let mut reply = test_support::message(81_002, thread);
+		reply.reply_to = Some(original.id);
+		state.apply(client_core::Envelope {
+			generation: state.generation,
+			event: client_core::Event::ThreadPane {
+				thread,
+				request,
+				result: Ok(vec![original, participant]),
+			},
+		});
+		let ctx = egui::Context::default();
+		let mut pane = ThreadPaneUi::default();
+		let mut avatars = crate::avatars::Avatars::default();
+		let mut timeline = TimelineView::default();
+		let output = ctx.run_ui(
+			egui::RawInput {
+				screen_rect: Some(egui::Rect::from_min_size(
+					egui::Pos2::ZERO,
+					egui::vec2(400.0, 200.0),
+				)),
+				..Default::default()
+			},
+			|ui| pane.reply_preview(ui, &state, &mut avatars, &mut timeline, &reply, thread),
+		);
+		let labels: Vec<_> = output
+			.shapes
+			.iter()
+			.filter_map(|shape| match &shape.shape {
+				egui::Shape::Text(text) => Some(text.galley.text()),
+				_ => None,
+			})
+			.collect();
+		assert!(
+			labels.contains(&"Hi @Synthetic Mention and @Thread Nick"),
+			"{labels:?}"
+		);
+		output.drop_without_applying_deltas();
+	}
 }

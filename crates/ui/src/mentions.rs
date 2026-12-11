@@ -314,6 +314,15 @@ fn loaded_member(state: &State, channel: Id, id: Id) -> Option<&model::Member> {
 	member_in(list, id)
 }
 
+fn mention_history(state: &State, channel: Id) -> impl DoubleEndedIterator<Item = &model::Message> {
+	let pane = state.thread_pane().filter(|pane| pane.thread == channel);
+	state
+		.timeline
+		.iter()
+		.chain(pane.map_or(&[][..], |pane| pane.messages))
+		.filter(move |message| message.channel == channel)
+}
+
 /// Newest server nickname per author in one channel's bounded history.
 ///
 /// The picker resolves every candidate at once, so the timeline is scanned here instead of once
@@ -325,12 +334,7 @@ struct HistoryNicknames<'a> {
 impl<'a> HistoryNicknames<'a> {
 	fn new(state: &'a State, channel: Id) -> Self {
 		let mut by_user = std::collections::HashMap::new();
-		for message in state
-			.timeline
-			.iter()
-			.rev()
-			.filter(|message| message.channel == channel)
-		{
+		for message in mention_history(state, channel).rev() {
 			if let Some(nick) = message
 				.author_nick
 				.as_deref()
@@ -373,11 +377,9 @@ fn nickname_with<'a>(
 	match history {
 		Some(history) => history.get(id),
 		// The channel's own history carries the author's server nickname with the message.
-		None => state
-			.timeline
-			.iter()
+		None => mention_history(state, channel)
 			.rev()
-			.filter(|message| message.channel == channel && message.author.id == id)
+			.filter(|message| message.author.id == id)
 			// Skip an empty nickname while scanning, so the newest named message wins, matching
 			// the picker's index instead of falling back to the display name.
 			.find_map(|message| {
@@ -423,10 +425,7 @@ pub fn find_user<'a>(
 	{
 		return Some(&member.user);
 	}
-	state.timeline.iter().find_map(|message| {
-		if message.channel != source.channel {
-			return None;
-		}
+	mention_history(state, source.channel).find_map(|message| {
 		if message.author.id == id {
 			Some(&message.author)
 		} else {
