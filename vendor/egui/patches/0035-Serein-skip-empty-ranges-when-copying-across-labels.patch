@@ -1,0 +1,32 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Serein contributors <serein@users.noreply.github.com>
+Date: Fri, 11 Dec 2026 01:32:01 +0000
+Subject: [PATCH] Serein: skip empty ranges when copying across labels
+
+A selection ending at the first cursor of another label has no characters
+selected in that label. Do not apply the whole-label shortcut there.
+---
+ crates/egui/src/text_selection/label_text_selection.rs | 10 ++++++++++
+ 1 file changed, 10 insertions(+)
+
+diff --git a/crates/egui/src/text_selection/label_text_selection.rs b/crates/egui/src/text_selection/label_text_selection.rs
+index 0c96456f..62875fc8 100644
+--- a/crates/egui/src/text_selection/label_text_selection.rs
++++ b/crates/egui/src/text_selection/label_text_selection.rs
+@@ -829,6 +829,16 @@ impl ViewportLabelSelectionState {
+     }
+
+     fn copy_text(&mut self, new_galley_rect: Rect, galley: &Galley, cursor_range: &CCursorRange) {
++        // A drag can land at the start of the next label without selecting any of it.
++        // The whole-label shortcut for an empty range only applies to a single label.
++        if cursor_range.is_empty()
++            && self.selection.is_some_and(|selection| {
++                selection.primary.widget_id != selection.secondary.widget_id
++            })
++        {
++            return;
++        }
++
+         let new_text = selected_text(galley, cursor_range);
+         if new_text.is_empty() {
+             return;
