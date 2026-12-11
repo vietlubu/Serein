@@ -829,6 +829,16 @@ impl ViewportLabelSelectionState {
     }
 
     fn copy_text(&mut self, new_galley_rect: Rect, galley: &Galley, cursor_range: &CCursorRange) {
+        // A drag can land at the start of the next label without selecting any of it.
+        // The whole-label shortcut for an empty range only applies to a single label.
+        if cursor_range.is_empty()
+            && self.selection.is_some_and(|selection| {
+                selection.primary.widget_id != selection.secondary.widget_id
+            })
+        {
+            return;
+        }
+
         let new_text = selected_text(galley, cursor_range);
         if new_text.is_empty() {
             return;
