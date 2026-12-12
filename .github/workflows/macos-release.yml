@@ -22,39 +22,25 @@ jobs:
         with:
           cache-on-failure: true
       # The in-app updater's Nightly channel accepts prerelease tags vX.Y.Z-nightly.A.B (semver order).
+      # Base on the latest stable release so nightlies sort above it.
       - name: Stamp nightly version
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          VERSION="1.0.0-nightly.$(TZ=Asia/Ho_Chi_Minh date +%Y%m%d).$GITHUB_RUN_NUMBER"
+          latest=$(gh release view -R "$GITHUB_REPOSITORY" --json tagName -q .tagName 2>/dev/null || true)
+          if [[ "$latest" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]]; then
+            base="${BASH_REMATCH[1]}.${BASH_REMATCH[2]}.$((BASH_REMATCH[3] + 1))"
+          else
+            base=1.0.0
+          fi
+          VERSION="$base-nightly.$(TZ=Asia/Ho_Chi_Minh date +%Y%m%d).$GITHUB_RUN_NUMBER"
           python3 .github/release/version.py "$VERSION"
           echo "TAG=v$VERSION" >> "$GITHUB_ENV"
-      # Sign with the owner's Apple Development identity, the same one used for local builds, so
-      # keychain/TCC grants and the updater's TeamIdentifier check survive every nightly. The key
-      # only exists in this ephemeral runner's temporary keychain.
       - name: Import signing identity
-        env:
-          MACOS_CERTIFICATE_BASE64: ${{ secrets.MACOS_CERTIFICATE_BASE64 }}
-          MACOS_CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
-        run: |
-          : "${MACOS_CERTIFICATE_BASE64:?}" "${MACOS_CERTIFICATE_PASSWORD:?}"
-          keychain="$RUNNER_TEMP/signing.keychain-db"
-          password=$(openssl rand -hex 32)
-          echo "::add-mask::$password"
-          printf '%s' "$MACOS_CERTIFICATE_BASE64" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
-          curl -fsSL -o "$RUNNER_TEMP/wwdr.cer" https://www.apple.com/certificateauthority/AppleWWDRCAG3.cer
-          security create-keychain -p "$password" "$keychain"
-          security set-keychain-settings -lut 7200 "$keychain"
-          security unlock-keychain -p "$password" "$keychain"
-          security import "$RUNNER_TEMP/wwdr.cer" -k "$keychain"
-          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" \
-            -P "$MACOS_CERTIFICATE_PASSWORD" -T /usr/bin/codesign >/dev/null
-          rm "$RUNNER_TEMP/certificate.p12"
-          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$password" "$keychain" >/dev/null
-          security list-keychains -d user -s "$keychain" $(security list-keychains -d user | tr -d '"')
-          # Sign by the .p12's own SHA-1: no name secret to mistype and nothing masked in GITHUB_ENV.
-          identity=$(security find-identity -v -p codesigning "$keychain" | awk '$1 ~ /\)$/ {print $2}')
-          [ "$(printf '%s\n' "$identity" | grep -c .)" = 1 ] \
-            || { echo 'Expected exactly one valid code-signing identity in the imported .p12' >&2; exit 1; }
-          echo "SEREIN_SIGNING_IDENTITY=$identity" >> "$GITHUB_ENV"
+        uses: ./.github/actions/macos-signing
+        with:
+          certificate-base64: ${{ secrets.MACOS_CERTIFICATE_BASE64 }}
+          certificate-password: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
       - name: Package app
         run: cargo xtask package
       # Asset names must match updater.rs `asset_name` and `SHA256SUMS.txt`.
