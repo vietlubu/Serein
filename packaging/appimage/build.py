@@ -38,8 +38,8 @@ def update_metadata(version, release_tag, label):
         raise ValueError("AppImage release tag must match the application version")
     name = f"serein-{release_tag or version}-Linux-{label}.AppImage"
     channel = "latest-pre" if "-" in version.split("+", 1)[0] else "latest"
-    information = f"gh-releases-zsync|ViceVerse-cz|Serein|{channel}|serein-*-Linux-{label}.AppImage.zsync"
-    url = f"https://github.com/ViceVerse-cz/Serein/releases/download/v{version}/serein-v{version}-Linux-{label}.AppImage"
+    information = f"gh-releases-zsync|vietlubu|Serein|{channel}|serein-*-Linux-{label}.AppImage.zsync"
+    url = f"https://github.com/vietlubu/Serein/releases/download/v{version}/serein-v{version}-Linux-{label}.AppImage"
     return name, information, url
 
 
