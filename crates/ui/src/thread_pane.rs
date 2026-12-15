@@ -1416,10 +1416,11 @@ impl ThreadPaneUi {
 				&timeline.extension_actions,
 				&mut timeline.extension_request,
 			),
-			(own, can_reply, can_edit, can_delete),
+			(own, can_reply, can_edit, can_delete, false),
 			(None, &mut self.reply_request),
 			(&mut edit, &mut edit_started),
 			&mut self.deleting,
+			(&mut None, &mut None),
 			(
 				can_pin,
 				state.is_pinned(message.channel, id),
@@ -1528,8 +1529,9 @@ impl ThreadPaneUi {
 				state,
 				design::MessageCardSurface::Opaque,
 				timeline.hide_media_links,
-				None,
-			) {
+			)
+			.0
+			{
 				timeline.gif_favorite = Some(gif);
 			}
 		}
