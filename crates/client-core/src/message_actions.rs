@@ -93,8 +93,9 @@ impl State {
 				}
 			} else {
 				if !edit.observed
-					
-					&& self.message(message).is_some_and(|m| m.channel == channel && m.content == edit.after)
+					&& self
+						.message(message)
+						.is_some_and(|m| m.channel == channel && m.content == edit.after)
 				{
 					let _ = self.patch_loaded(content_patch(channel, message, edit.before));
 				}
@@ -265,8 +266,9 @@ impl State {
 					}
 				} else {
 					if !edit.observed
-						
-						&& self.message(message).is_some_and(|m| m.channel == channel && m.content == edit.after)
+						&& self
+							.message(message)
+							.is_some_and(|m| m.channel == channel && m.content == edit.after)
 					{
 						let _ = self.patch_loaded(content_patch(channel, message, edit.before));
 					}
