@@ -1686,7 +1686,6 @@ mod tests {
 					&state,
 					crate::design::MessageCardSurface::Conversation,
 					true,
-					None,
 				);
 			},
 		);
@@ -1765,7 +1764,6 @@ mod tests {
 						&state,
 						crate::design::MessageCardSurface::Conversation,
 						true,
-						None,
 					);
 				},
 			)
