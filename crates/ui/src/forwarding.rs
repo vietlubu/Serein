@@ -1,26 +1,58 @@
-use crate::{avatars::Avatars, composer_text, design, dialog, member_search, mentions, switcher};
+use crate::{
+	avatars::Avatars,
+	composer_text, design, dialog,
+	markdown::{FormatCache, Formatted},
+	member_search, mentions, switcher,
+};
 use client_core::{Command, State};
 use model::{Delivery, Id};
 
 /// Destinations listed at once, like the official client; searching finds the rest.
 const DESTINATIONS: usize = 16;
 
-/// The most recently active writable conversations matching `query`.
+/// Prefer literal matches, then names with different separators or skipped characters.
 fn destinations(state: &State, query: &str) -> Vec<Id> {
 	let query = switcher::bounded(query).to_lowercase();
 	let words: Vec<_> = query.split_whitespace().collect();
+	let compact: String = query.chars().filter(|c| c.is_alphanumeric()).collect();
+	let allow_subsequence = compact.chars().count() >= 3;
 	let mut label = String::new();
 	let mut matched = vec![false; words.len()];
 	let mut found: Vec<_> = state
 		.channels
 		.iter()
-		.filter(|c| {
-			state.can_compose(c.id)
-				&& switcher::channel_matches(state, c, &words, &mut label, &mut matched)
+		.filter_map(|channel| {
+			let rank = if words.is_empty()
+				|| switcher::channel_matches(state, channel, &words, &mut label, &mut matched)
+			{
+				3
+			} else if channel.guild.is_some() && !compact.is_empty() {
+				label.clear();
+				label.extend(
+					channel
+						.name
+						.chars()
+						.take(128)
+						.flat_map(char::to_lowercase)
+						.filter(|c| c.is_alphanumeric()),
+				);
+				if label.contains(&compact) {
+					2
+				} else {
+					let mut characters = label.chars();
+					(allow_subsequence && compact.chars().all(|c| characters.any(|next| next == c)))
+						.then_some(1)?
+				}
+			} else {
+				return None;
+			};
+			state.can_compose(channel.id).then_some((channel, rank))
 		})
 		.collect();
-	switcher::recent_first(&mut found, DESTINATIONS, |c| switcher::activity(c));
-	found.into_iter().map(|c| c.id).collect()
+	switcher::recent_first(&mut found, DESTINATIONS, |(channel, rank)| {
+		(*rank, switcher::activity(channel))
+	});
+	found.into_iter().map(|(channel, _)| channel.id).collect()
 }
 
 #[derive(Default)]
@@ -29,6 +61,7 @@ pub(super) struct ForwardDialog {
 	query: String,
 	note: String,
 	mentions: mentions::Menu,
+	formats: FormatCache,
 	layout: composer_text::Layout,
 	lookup: member_search::Search,
 	composing: bool,
@@ -130,10 +163,16 @@ impl ForwardDialog {
 						let mut found = false;
 						for target in rows.into_iter().filter_map(|id| state.channel(id)) {
 							let guild = target.guild.and_then(|id| state.guild(id));
-							let context = guild.map_or_else(
+							let mut context = guild.map_or_else(
 								|| crate::i18n::translate("forwarding-show-direct-messages"),
 								|g| g.name.clone(),
 							);
+							if matches!(target.kind, 10..=12)
+								&& let Some(parent) =
+									target.parent_id.and_then(|id| state.channel(id))
+							{
+								context = format!("#{} · {context}", parent.name);
+							}
 							found = true;
 							let selected = self.targets.contains(&target.id);
 							let enabled = !submitted
@@ -163,7 +202,10 @@ impl ForwardDialog {
 													);
 													crate::icons::paint(
 														ui.painter(),
-														crate::icons::Icon::Hash,
+														crate::channel_pill::icon(
+															target,
+															&state.channels,
+														),
 														badge.shrink(2.0),
 														colors.muted,
 													);
@@ -208,23 +250,7 @@ impl ForwardDialog {
 				crate::design::card_divider(ui);
 				ui.add_space(2.0);
 				if let Some(source) = state.message(message) {
-					let preview: String = if source.content.contains("||") {
-						"[Spoiler hidden]".into()
-					} else {
-						source
-							.content
-							.chars()
-							.take(240)
-							.map(|c| if c.is_whitespace() { ' ' } else { c })
-							.collect()
-					};
-					if preview.is_empty() {
-						ui.label(crate::i18n::translate(
-							"forwarding-show-attachment-or-embedded-content",
-						));
-					} else {
-						ui.label(&preview);
-					}
+					show_preview(ui, state, &mut self.formats, source);
 				} else {
 					ui.label(crate::i18n::translate(
 						"forwarding-show-source-message-is-no-longer-available",
@@ -457,6 +483,43 @@ impl ForwardDialog {
 	}
 }
 
+fn show_preview(
+	ui: &mut egui::Ui,
+	state: &State,
+	formats: &mut FormatCache,
+	source: &model::Message,
+) {
+	if crate::embeds::has_spoilers(source) {
+		ui.label(crate::i18n::translate("composer-format-spoiler"));
+		return;
+	}
+	let mut preview = egui::text::LayoutJob::default();
+	let channel = source.channel;
+	let emojis = formats
+		.get(source.id, &source.content)
+		.append_inline_preview(
+			&mut preview,
+			ui,
+			&source.mentions,
+			Some(&mentions::MentionSource { state, channel }),
+			mentions::known_roles(state, channel),
+			&state.channels,
+		);
+	if preview.text.trim().is_empty() && emojis.is_empty() {
+		ui.label(crate::i18n::translate(
+			"forwarding-show-attachment-or-embedded-content",
+		));
+		return;
+	}
+	let accessible = Formatted::inline_preview_text(&preview, &emojis);
+	let (pos, galley, response) = egui::Label::new(preview).wrap().layout_in_ui(ui);
+	response
+		.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, ui.is_enabled(), &accessible));
+	ui.painter()
+		.galley(pos, galley.clone(), design::palette(ui).muted);
+	Formatted::paint_inline_preview_emojis(ui, pos, &galley, &emojis);
+}
+
 /// Discord's source line under a forward: the server (or direct message) it came from and when
 /// it was first sent. Only a joined server or a loaded conversation is named, and only then does
 /// the line open that message; returns its link when clicked. The link is kept out of the
@@ -565,6 +628,52 @@ pub(super) fn origin(
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn forward_search_finds_channel_and_thread_from_the_same_abbreviation() {
+		let mut state = test_support::demo_state();
+		state.thread_info.insert(
+			Id(28),
+			model::threads::Info {
+				member: Some(model::threads::Member {
+					joined: 1,
+					muted: false,
+					mute_end: None,
+				}),
+				..Default::default()
+			},
+		);
+		for channel in &mut state.channels {
+			channel.name = match channel.id {
+				Id(20) => "oneplat-b2b-notification".into(),
+				Id(26) => "b2b-in".into(), // A forum itself cannot receive a forward.
+				Id(28) => "B2B - Internal".into(),
+				_ => continue,
+			};
+		}
+		assert_eq!(destinations(&state, "b2b-in"), vec![Id(28), Id(20)]);
+		assert_eq!(destinations(&state, "b2b-notification"), vec![Id(20)]);
+	}
+
+	#[test]
+	fn forward_preview_paints_mention_names_from_the_source_message() {
+		let state = test_support::demo_state();
+		let mut source = state.timeline.iter().next().unwrap().clone();
+		let mut user = source.author.clone();
+		user.id = Id(88001);
+		user.name = "Synthetic recipient".into();
+		source.content = format!("<@{}> Hello", user.id);
+		source.mentions = vec![user];
+		let ctx = egui::Context::default();
+		let output = ctx.run_ui(egui::RawInput::default(), |ui| {
+			show_preview(ui, &state, &mut FormatCache::default(), &source);
+		});
+		assert!(output.shapes.iter().any(|shape| matches!(
+			&shape.shape,
+			egui::Shape::Text(text) if text.galley.text() == "@Synthetic recipient Hello"
+		)));
+		output.drop_without_applying_deltas();
+	}
 
 	#[test]
 	fn forward_note_completes_mentions_in_the_destination_with_keys_and_pointer() {
