@@ -1148,7 +1148,10 @@ impl ThreadPaneUi {
 		message: &Message,
 		thread: Id,
 	) {
-		let Some(reply) = message.reply_to.filter(|_| message.kind != 46) else {
+		let Some(reply) = message
+			.reply_to
+			.filter(|reply| message.kind != 46 && *reply != message.id)
+		else {
 			return;
 		};
 		let colors = design::palette(ui);
