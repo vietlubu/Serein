@@ -1666,7 +1666,8 @@ fn shown_starter(state: &State, row: Option<Id>, id: Id) -> Option<&Message> {
 }
 /// The message behind a row, from the timeline or the shown starter.
 fn row_message(state: &State, starter: Option<Id>, id: Id) -> Option<&Message> {
-	display_message(state, id).or_else(|| shown_starter(state, starter, id))
+	// The marker row a thread stores can share its starter's ID; the shown starter wins.
+	shown_starter(state, starter, id).or_else(|| display_message(state, id))
 }
 fn queue_missing_channel_reference(
 	queued: &mut Option<Id>,
@@ -2986,6 +2987,7 @@ impl TimelineView {
 			&state.channels,
 		)
 	}
+
 	/// Render the message timeline using a default scroll session (test helper).
 	#[cfg(test)]
 	pub fn show(
@@ -4147,7 +4149,7 @@ impl TimelineView {
 							// A poll result's reference opens through its result card instead.
 							if let Some(reply) = message
 								.reply_to
-								.filter(|_| message.kind != 46 && !is_starter)
+								.filter(|reply| message.kind != 46 && !is_starter && *reply != message.id)
 							{
 								reference_row(ui, |ui| {
 									// Reuse only loaded content; never fetch a thread while painting.
@@ -6849,9 +6851,8 @@ impl TimelineView {
 					reveal.attachment_revealed(target_id) && reveal.matches(m)
 				})
 			};
-			let message = state
-				.timeline
-				.get(message_id)
+			let message = shown_starter(state, self.starter_row, message_id)
+				.or_else(|| state.timeline.get(message_id))
 				.or_else(|| {
 					state
 						.interactions
@@ -6859,7 +6860,6 @@ impl TimelineView {
 						.iter()
 						.find(|message| message.id == message_id)
 				})
-				.or_else(|| shown_starter(state, self.starter_row, message_id))
 				// A viewer closes with its row when the tweak hides a blocked author.
 				.filter(|m| !(self.hidden_blocked && state.user_blocked(m.author.id) == Some(true)))
 				.filter(|m| {
@@ -9638,12 +9638,16 @@ mod tests {
 		else {
 			panic!("thread requests its starter");
 		};
-		let mut marker = test_support::message(thread.0 + 1, thread);
+		let mut marker = test_support::message(thread.0, thread);
 		marker.kind = 21;
 		marker.reply_to = Some(thread);
 		state.timeline.insert(marker, false, false).unwrap();
 		let mut starter = test_support::message(thread.0, parent);
-		starter.content = "The message that started it all".into();
+		let mut mentioned = starter.author.clone();
+		mentioned.id = Id(900_000);
+		mentioned.name = "Synthetic mention".into();
+		starter.content = format!("The message that started it all\n<@{}>", mentioned.id);
+		starter.mentions.push(mentioned);
 		state.apply(client_core::Envelope {
 			generation: state.generation,
 			event: client_core::Event::ThreadStarter {
@@ -9698,6 +9702,12 @@ mod tests {
 				.iter()
 				.any(|t| t == "The message that started it all"),
 			"the starter is painted: {painted:?}"
+		);
+		assert!(
+			painted
+				.iter()
+				.any(|text| text.contains("@Synthetic mention")),
+			"{painted:?}"
 		);
 		// The starter is the first reply's previous row when painting too: a same-day reply by
 		// its author is grouped under it, and is measured under the key the layout pass gave it.

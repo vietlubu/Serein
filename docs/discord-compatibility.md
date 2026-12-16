@@ -626,6 +626,13 @@ opens when it is admitted. Like an archive-opened thread it stays one transient 
 retired when the user navigates elsewhere, so a later visit previews it again with one bounded
 read.
 
+At the start of a text or announcement thread's history, Serein finds the parent message by
+the thread-start marker's reference or the thread ID (shared with the starter). It requests
+one message using the documented history `around` cursor and accepts only the exact parent
+message. This reuses the normal-user read path described under reaction readback. When the
+starter is available, the thread shows it above the replies with its mentions resolved in
+the parent channel. Live thread behavior remains unverified.
+
 Fresh loaded messages, including an eligible dormant resident window that holds the
 live target, scroll and highlight locally without recent-history or saved-cursor
 revalidation; a restored window without it is not presented as loaded. Other message

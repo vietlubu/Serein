@@ -1452,11 +1452,13 @@ impl MessageDto {
 					&& reference.kind == 0
 			})
 			.and_then(|reference| reference.message_id)
-			.filter(|id| id.0 > 0 && id.0 < self.id.0);
+			// A thread start marker and its parent starter can share the same snowflake.
+			.filter(|id| id.0 > 0 && (*id < self.id || (self.kind == 21 && *id == self.id)));
 		let unsupported_reference =
 			self.message_reference.is_some() && reply_to.is_none() && !forwarded;
-		let reply_deleted =
-			reply_to.is_some() && matches!(self.referenced_message, model::Patch::Null);
+		let reply_deleted = self.kind != 21
+			&& reply_to.is_some()
+			&& matches!(self.referenced_message, model::Patch::Null);
 		let interaction = match (self.interaction.take(), self.interaction_metadata.take()) {
 			(Some(legacy), Some(metadata)) if metadata.user.is_some() => {
 				metadata.into_model(legacy.name)
@@ -1715,6 +1717,15 @@ mod tests {
 			.unwrap()
 			.into_model();
 		assert_eq!(message.reply_to, Some(Id(100)));
+		let mut shared_id = wire;
+		shared_id["id"] = serde_json::json!("150");
+		shared_id["message_reference"]["message_id"] = serde_json::json!("150");
+		shared_id["referenced_message"] = serde_json::Value::Null;
+		let marker = decode::<MessageDto>(&serde_json::to_vec(&shared_id).unwrap())
+			.unwrap()
+			.into_model();
+		assert_eq!(marker.reply_to, Some(Id(150)));
+		assert!(!marker.reply_deleted);
 	}
 
 	#[test]
