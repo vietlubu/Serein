@@ -24,6 +24,7 @@ impl State {
 		// Forum posts own their first message; only text/announcement threads have a starter.
 		(parent.guild == thread.guild
 			&& matches!(parent.kind, 0 | 5)
+			&& self.can_read_history(thread.id)
 			&& self.can_read_history(parent.id))
 		.then_some((parent.id, thread.id))
 	}
@@ -82,12 +83,18 @@ impl State {
 			return;
 		}
 		self.thread_starter.pending = None;
+		let Some((parent, selected)) = self.thread_starter_target() else {
+			return;
+		};
+		if selected != thread {
+			return;
+		}
 		match result {
 			Ok(message)
 				if message.id == starter
-					&& self
-						.channel(thread)
-						.is_some_and(|c| c.parent_id == Some(message.channel))
+					&& message.channel == parent
+					&& !message.ephemeral
+					&& session_cache::Timeline::valid_message(&message)
 					&& message.bytes() <= crate::MAX_EVENT_BYTES =>
 			{
 				self.thread_starter.loaded = Some((thread, message));
