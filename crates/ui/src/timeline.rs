@@ -1064,8 +1064,8 @@ fn starter_row(
 	state: &State,
 	avatars: &mut crate::avatars::Avatars,
 	width: f32,
-	mode: model::UsernameDisplay,
-	show_devices: bool,
+	(mode, show_devices): (model::UsernameDisplay, bool),
+	body: impl FnOnce(&mut egui::Ui, &mut crate::avatars::Avatars),
 ) {
 	let colors = crate::design::palette(ui);
 	egui::Frame::NONE
@@ -1166,13 +1166,7 @@ fn starter_row(
 							.on_hover_text_with(|| crate::local_time::full(time));
 						},
 					);
-					ui.add(
-						egui::Label::new(
-							RichText::new(crate::i18n::message_text(message)).color(colors.text),
-						)
-						.wrap()
-						.selectable(false),
-					);
+					body(ui, avatars);
 				});
 			});
 			ui.add_space(10.0);
@@ -3037,6 +3031,95 @@ impl TimelineView {
 			&state.channels,
 		)
 	}
+
+	fn starter_body(
+		&mut self,
+		ui: &mut egui::Ui,
+		message: &Message,
+		state: &State,
+		avatars: &mut crate::avatars::Avatars,
+		profile: &mut crate::profiles::ProfileSession,
+	) {
+		let mut surface = crate::select::Surface::new(ui, "thread-starter");
+		let before = self
+			.revealed
+			.get(&message.id)
+			.filter(|reveal| reveal.matches(message))
+			.map_or((0, false), |reveal| (reveal.text, reveal.media));
+		let (mut text, mut media) = before;
+		let channel = message.channel;
+		let card = crate::design::MessageCardSurface::Conversation;
+		let content = crate::i18n::message_text(message);
+		let formatted = self.formatted.get(message.id, &content);
+		queue_missing_channel_reference(&mut self.channel_reference_load, formatted, state, text);
+		formatted.show_body(
+			ui,
+			&mut self.opening,
+			&message.mentions,
+			Some(&crate::mentions::MentionSource { state, channel }),
+			profile,
+			(
+				&state.channels,
+				&mut self.channel_reference,
+				&state.guilds,
+				crate::mentions::known_roles(state, channel),
+			),
+			(avatars, state.demo, &mut text),
+			&mut surface,
+			"",
+			card,
+			message
+				.edited
+				.then_some(crate::markdown::EditMarker(message.edited_at)),
+		);
+		if !media && crate::embeds::has_media_spoilers(message) {
+			let reveal = ui.button(crate::i18n::translate(
+				"timeline-show-with-scroll-reveal-spoiler-media",
+			));
+			surface.keep(&reveal);
+			media = reveal.clicked();
+		} else {
+			crate::attachments::show(
+				ui,
+				message,
+				avatars,
+				&mut self.viewing,
+				&mut self.opening,
+				&mut self.download,
+				&mut self.audio,
+				&mut self.video,
+				state.demo,
+				&mut surface,
+				card,
+			);
+			if let (Some(gif), _) = crate::embeds::show(
+				ui,
+				message,
+				&mut self.formatted,
+				avatars,
+				&mut self.opening,
+				&mut self.channel_reference,
+				&mut self.download,
+				&mut self.audio,
+				Some(&mut self.video),
+				profile,
+				state,
+				card,
+				self.hide_media_links,
+			) {
+				self.gif_favorite = Some(gif);
+			}
+		}
+		if (text, media) != before {
+			self.revealed.insert(
+				message.id,
+				Revealed::with_attachments(message, text, media, Vec::new()),
+			);
+			self.heights.remove(&message.id);
+			ui.ctx().request_repaint();
+		}
+		surface.finish(ui);
+	}
 	/// Render the message timeline using a default scroll session (test helper).
 	#[cfg(test)]
 	pub fn show(
@@ -3367,12 +3450,15 @@ impl TimelineView {
 			self.heights.retain(|id, _| contains_row(id));
 			self.suppressed_deleted_highlight.retain(contains_row);
 			self.formatted
-				.retain(|id| display_message(state, id).is_some());
+				.retain(|id| Some(id) == starter_id || display_message(state, id).is_some());
 			self.toolbar = self
 				.toolbar
 				.filter(|(id, _)| display_message(state, *id).is_some());
 			self.revealed.retain(|id, content| {
-				display_message(state, *id).is_some_and(|m| content.matches(m))
+				starter
+					.filter(|message| message.id == *id)
+					.or_else(|| display_message(state, *id))
+					.is_some_and(|message| content.matches(message))
 			});
 			let mut lead_basis = 0.0;
 			let mut stale_heights = Vec::new();
@@ -3985,8 +4071,10 @@ impl TimelineView {
 								state,
 								avatars,
 								width,
-								self.username_display,
-								self.show_device_indicator,
+								(self.username_display, self.show_device_indicator),
+								|ui, avatars| {
+									self.starter_body(ui, starter, state, avatars, profile)
+								},
 							);
 						})
 						.response;
@@ -4199,7 +4287,10 @@ impl TimelineView {
 								});
 							}
 							// A poll result's reference opens through its result card instead.
-							if let Some(reply) = message.reply_to.filter(|_| message.kind != 46) {
+							if let Some(reply) = message
+								.reply_to
+								.filter(|reply| message.kind != 46 && *reply != message.id)
+							{
 								reference_row(ui, |ui| {
 									// Reuse only loaded content; never fetch a thread while painting.
 									// Like Discord, a reply never previews a known blocked
@@ -6847,8 +6938,9 @@ impl TimelineView {
 				})
 			};
 			let message = state
-				.timeline
-				.get(message_id)
+				.thread_starter()
+				.filter(|message| self.starter_row == Some(message_id) && message.id == message_id)
+				.or_else(|| state.timeline.get(message_id))
 				.or_else(|| {
 					state
 						.interactions
@@ -9510,12 +9602,16 @@ mod tests {
 		else {
 			panic!("thread requests its starter");
 		};
-		let mut marker = test_support::message(thread.0 + 1, thread);
+		let mut marker = test_support::message(thread.0, thread);
 		marker.kind = 21;
 		marker.reply_to = Some(thread);
 		state.timeline.insert(marker, false, false).unwrap();
 		let mut starter = test_support::message(thread.0, parent);
-		starter.content = "The message that started it all".into();
+		let mut mentioned = starter.author.clone();
+		mentioned.id = Id(900_000);
+		mentioned.name = "Synthetic mention".into();
+		starter.content = format!("The message that started it all\n<@{}>", mentioned.id);
+		starter.mentions.push(mentioned);
 		state.apply(client_core::Envelope {
 			generation: state.generation,
 			event: client_core::Event::ThreadStarter {
@@ -9570,6 +9666,12 @@ mod tests {
 				.iter()
 				.any(|t| t == "The message that started it all"),
 			"the starter is painted: {painted:?}"
+		);
+		assert!(
+			painted
+				.iter()
+				.any(|text| text.contains("@Synthetic mention")),
+			"{painted:?}"
 		);
 		// The starter is the first reply's previous row when painting too: a same-day reply by
 		// its author is grouped under it, and is measured under the key the layout pass gave it.
