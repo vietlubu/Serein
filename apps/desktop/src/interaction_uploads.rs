@@ -48,7 +48,12 @@ impl Desktop {
 		}
 		let mut offset = 0;
 		for (custom_id, uploads) in &mut self.interaction_files.slash_fields {
-			uploads.poll(self.state.generation, self.state.selected, allowed, ctx);
+			uploads.poll(
+				self.state.generation,
+				self.state.selected.map(ui::AttachmentScope::Channel),
+				allowed,
+				ctx,
+			);
 			// Each slash attachment option holds at most one file.
 			while uploads.files().len() > 1 {
 				uploads.remove_at(1);
