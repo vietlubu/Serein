@@ -2302,7 +2302,7 @@ impl State {
 	}
 	/// Send a compact link while retaining the original artwork for recovery.
 	pub fn prepare_artwork_link(&mut self, link: &str) -> Option<Command> {
-		self.prepare_message_content(&[], None, false, Some(link), None)
+		self.prepare_message_content(self.selected?, &[], None, false, Some(link), None)
 	}
 	/// Send explicitly submitted artwork without consuming a newer text draft.
 	pub fn prepare_image_send(&mut self, filenames: &[&str]) -> Option<Command> {

@@ -3296,6 +3296,7 @@ impl TimelineView {
 				state,
 				card,
 				self.hide_media_links,
+				None,
 			) {
 				self.gif_favorite = Some(gif);
 			}
