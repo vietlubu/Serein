@@ -644,12 +644,14 @@ impl Composer {
 					if output.response.has_focus() {
 						host.thread_creation_target = Some(channel);
 					}
+					let menu_caret = self.layout.bidi_caret_anchor(&output);
 					if crate::text_menu::show(
 						&mut output.response,
 						id,
 						&mut request.content,
 						paste_allowed,
 						selection,
+						menu_caret,
 						None,
 					) {
 						host.menu_paste = Some(id);

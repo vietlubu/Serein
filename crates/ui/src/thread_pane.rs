@@ -831,6 +831,9 @@ impl ThreadPaneUi {
 			})
 			.inner;
 		let mut editor = frame.inner;
+		let menu_caret = editor
+			.as_ref()
+			.and_then(|(output, _)| self.layout.bidi_caret_anchor(output));
 		if let Some((output, _)) = &mut editor
 			&& crate::text_menu::show(
 				&mut output.response,
@@ -838,6 +841,7 @@ impl ThreadPaneUi {
 				&mut self.draft,
 				paste_allowed,
 				selection,
+				menu_caret,
 				Some(crate::text_menu::ComposerSpelling {
 					spelling: &mut host.spelling,
 					content_limit: limit,
@@ -1431,6 +1435,9 @@ impl ThreadPaneUi {
 			),
 			(false, &mut no_thread),
 			(state.can_forward(id), &mut timeline.forward_request),
+			Vec::new(),
+			&mut timeline.context_request,
+			(false, None, false),
 			message
 				.reactions
 				.as_ref()
@@ -1529,6 +1536,7 @@ impl ThreadPaneUi {
 				state,
 				design::MessageCardSurface::Opaque,
 				timeline.hide_media_links,
+				None,
 			)
 			.0
 			{
