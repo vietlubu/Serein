@@ -895,7 +895,14 @@ impl Uploads {
 			return Err("Wait for the current attachment operation to finish");
 		}
 		let dialog = platform::save::attachment_source_single(parent);
-		self.start_selection(generation, channel, runtime, context, 0, dialog);
+		self.start_selection(
+			generation,
+			AttachmentScope::Channel(channel),
+			runtime,
+			context,
+			0,
+			dialog,
+		);
 		Ok(())
 	}
 	pub fn start_drop(
