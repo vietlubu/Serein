@@ -5695,7 +5695,7 @@ impl MessagingUi {
                                 tab: true, horizontal_arrows: true, vertical_arrows: true, escape: editing_here,
                             }));
                         }
-                        let menu_caret = self.composer_layout.bidi_caret_anchor(&output);
+                        let menu_caret = rich_layout.bidi_caret_anchor(&output);
                         if text_menu::show(
                             &mut output.response,
                             composer_id,
