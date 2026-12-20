@@ -212,6 +212,7 @@ mod tests {
 			slowmode: 0,
 			id: Id(id),
 			guild: Some(Id(1)),
+			owner: None,
 			parent_id: parent,
 			kind,
 			name: "Synthetic".into(),

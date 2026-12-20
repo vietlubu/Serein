@@ -1760,9 +1760,7 @@ impl DiscordApi {
 				message,
 				request,
 			} => {
-				// Normal-user sessions read the referenced parent
-				// message through history, not the bot-only single-message endpoint.
-				// Never use a neighbor.
+				// Read the exact parent message through the normal-account history route.
 				let result = self
 					.request(
 						Method::GET,
@@ -5201,7 +5199,7 @@ mod tests {
 			let event = tokio::time::timeout(
 				Duration::from_secs(10),
 				api.execute(Command::ThreadStarter {
-					thread: Id(70),
+					thread: Id(73),
 					parent: Id(20),
 					message: Id(70),
 					request: 7,
@@ -5218,7 +5216,7 @@ mod tests {
 			else {
 				panic!("ThreadStarter")
 			};
-			assert_eq!((thread, request), (Id(70), 7));
+			assert_eq!((thread, request), (Id(73), 7));
 			if accepted {
 				let starter = result.expect("the exact starter answers");
 				assert_eq!((starter.id, starter.channel), (Id(70), Id(20)));
