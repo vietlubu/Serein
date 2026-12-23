@@ -55,9 +55,13 @@ impl Split {
 	pub fn activate(&mut self, channel: Id) {
 		self.activate = Some((channel, false));
 	}
-	/// Leaves the split; the next thread opens beside its parent again.
+	/// Leaves the split; the next post opens beside its forum again.
 	pub fn close(&mut self) {
 		*self = Self::default();
+	}
+	/// Gives `thread` the whole body for as long as it stays the open conversation.
+	pub fn open_full(&mut self, thread: Id) {
+		self.full = Some(thread);
 	}
 }
 
@@ -166,17 +170,21 @@ impl MessagingUi {
 		if self.split.full.is_some() && self.split.full != selected {
 			self.split.full = None;
 		}
+		let split = selected.filter(|_| self.split.full.is_none());
 		let kept = self.split.pair.filter(|pair| {
-			Some(pair.open) == selected && state.split_parent(pair.thread) == Some(pair.parent)
+			Some(pair.open) == split && state.split_parent(pair.thread) == Some(pair.parent)
 		});
 		let pair = kept.or_else(|| {
-			let thread = selected.filter(|id| self.split.full != Some(*id))?;
-			let parent = state.split_parent(thread)?;
+			let thread = split?;
+			// A channel's thread opens like a channel; only a post keeps its forum's list.
+			let parent = state
+				.split_parent(thread)
+				.filter(|parent| state.is_forum(*parent))?;
 			Some(Pair {
 				parent,
 				thread,
 				open: thread,
-				forum: state.is_forum(parent),
+				forum: true,
 			})
 		});
 		if width < MIN_BODY {
@@ -284,7 +292,7 @@ impl MessagingUi {
 		);
 		let mut close = false;
 		let (menu, full) = (&mut self.channel_menu, &mut self.split.full);
-		title_row(ui, &thread.name, |ui| {
+		let title = title_row(ui, &thread.name, egui::Sense::click(), |ui| {
 			close = icons::button(ui, Icon::Close, 28.0, "split-close-chat").clicked();
 			let more = icons::button(ui, Icon::More, 28.0, "split-more");
 			menu.thread_dropdown(&more, state, thread, view, |ui| {
@@ -297,8 +305,16 @@ impl MessagingUi {
 				menu::separator(ui);
 			});
 		});
-		if self.split.full == Some(thread.id) {
-			self.split.pair = None;
+		if title
+			.on_hover_cursor(egui::CursorIcon::PointingHand)
+			.on_hover_text(crate::i18n::translate("split-open-full-view"))
+			.clicked()
+		{
+			self.split.open_full(thread.id);
+		}
+		if self.split.full.is_some() {
+			// This frame is already laid out as a split; the next one drops the column.
+			ui.ctx().request_repaint();
 		}
 		close
 	}
@@ -321,7 +337,7 @@ impl MessagingUi {
 				header(ui, "voice-chat-header", |ui| {
 					ui.spacing_mut().item_spacing.x = 8.0;
 					icons::inline(ui, Icon::Bubble, 20.0, design::palette(ui).muted);
-					title_row(ui, &name, |ui| {
+					title_row(ui, &name, egui::Sense::hover(), |ui| {
 						if icons::button(ui, Icon::Close, 28.0, "split-close-chat").clicked() {
 							self.voice_chat_open = false;
 						}
@@ -403,7 +419,12 @@ impl MessagingUi {
 }
 
 /// A title that yields to the buttons `actions` lays out from the trailing edge.
-fn title_row(ui: &mut egui::Ui, title: &str, actions: impl FnOnce(&mut egui::Ui)) {
+fn title_row(
+	ui: &mut egui::Ui,
+	title: &str,
+	sense: egui::Sense,
+	actions: impl FnOnce(&mut egui::Ui),
+) -> egui::Response {
 	ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
 		ui.spacing_mut().item_spacing.x = 4.0;
 		actions(ui);
@@ -413,10 +434,13 @@ fn title_row(ui: &mut egui::Ui, title: &str, actions: impl FnOnce(&mut egui::Ui)
 			ui.add(
 				egui::Label::new(design::semibold(ui, title, 15.0).color(color))
 					.truncate()
-					.selectable(false),
-			);
-		});
-	});
+					.selectable(false)
+					.sense(sense),
+			)
+		})
+		.inner
+	})
+	.inner
 }
 
 /// The composer of the column that is not open. Returns whether it was pressed.
@@ -447,4 +471,39 @@ fn composer_stand_in(ui: &mut egui::Ui, state: &State, channel: Id) -> bool {
 			.selectable(false),
 	);
 	enabled && response.is_pointer_button_down_on() || response.clicked()
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	#[test]
+	fn channel_threads_open_full_and_forum_posts_split_until_opened_full() {
+		let mut state = test_support::demo_state();
+		let mut view = MessagingUi::default();
+		let mut open = |view: &mut MessagingUi, id| {
+			drop(state.select(id));
+			assert_eq!(state.selected, Some(id));
+			view.sync_split(&mut state, 1200.0, &mut vec![])
+				.map(|pair| (pair.parent, pair.thread))
+		};
+		let channels = test_support::demo_state().channels;
+		let child = |forum| {
+			channels.iter().find_map(|c| {
+				let parent = c.parent_id.filter(|_| matches!(c.kind, 10..=12))?;
+				let kind = channels.iter().find(|p| p.id == parent)?.kind;
+				(matches!(kind, 15 | 16) == forum).then_some((parent, c.id))
+			})
+		};
+		let (_, thread) = child(false).unwrap();
+		let (forum, post) = child(true).unwrap();
+
+		assert_eq!(open(&mut view, thread), None);
+		assert_eq!(open(&mut view, post), Some((forum, post)));
+		view.split.open_full(post);
+		assert_eq!(open(&mut view, post), None);
+		// Leaving the post ends its full view.
+		assert_eq!(open(&mut view, forum), None);
+		assert_eq!(open(&mut view, post), Some((forum, post)));
+	}
 }
