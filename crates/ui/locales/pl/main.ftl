@@ -7270,3 +7270,5 @@ translation-language-description = Ikona globusa przy wiadomości wysyła do wyb
 translation-language-follow = Język aplikacji Serein
 translation-language-label = Tłumacz na
 translation-model-label = Model
+
+keybinds-action-jump-to-oldest-unread = Przejdź do najstarszej nieprzeczytanej wiadomości

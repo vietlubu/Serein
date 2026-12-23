@@ -47,7 +47,7 @@ pub(super) struct ThreadPaneUi {
 }
 
 impl ThreadPaneUi {
-	pub fn open(&mut self, thread: Id, origin: Id) {
+	fn open(&mut self, thread: Id, origin: Id) {
 		if self.thread != Some(thread) {
 			self.draft.clear();
 			self.formats = Default::default();
@@ -128,6 +128,9 @@ impl ThreadPaneUi {
 		let Some(channel) = state.channel(thread).cloned() else {
 			return;
 		};
+		if self.thread != Some(thread) {
+			self.open(thread, thread);
+		}
 		if self
 			.editing
 			.is_some_and(|(c, id)| state.message(id).is_none_or(|m| m.channel != c))
@@ -190,12 +193,21 @@ impl ThreadPaneUi {
 						)
 						.clicked();
 						let shortcuts = host.shortcuts_available(state);
+						let more = icons::button(ui, icons::Icon::More, 28.0, "split-more");
 						host.channel_menu.thread_dropdown(
-							ui,
+							&more,
 							state,
 							&channel,
 							ShortcutView::new(&host.channel_preferences, shortcuts),
-							true,
+							|ui| {
+								if crate::menu::Item::key("split-open-full-view")
+									.icon(icons::Icon::External)
+									.pick(ui)
+								{
+									self.full_view = Some(thread);
+								}
+								crate::menu::separator(ui);
+							},
 						);
 						ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
 							let name = ui
@@ -603,8 +615,8 @@ impl ThreadPaneUi {
 		let hint =
 			crate::i18n::translate_args("thread-pane-message-hint", &[("thread", &channel.name)]);
 		let staged = !editing && host.has_staged_files(state, thread);
-		let upload_limit = state.upload_limit();
-		let oversized = files.iter().any(|(_, bytes)| *bytes > upload_limit);
+		let upload_limit = state.upload_limit_in(thread);
+		let oversized = files.iter().any(|(_, bytes)| *bytes > upload_limit.bytes);
 		let attachments_ready = !staged
 			|| (!host.upload_busy
 				&& state.can_attach_to(thread)
@@ -1412,44 +1424,52 @@ impl ThreadPaneUi {
 		} else if !more.clicked() && egui::Popup::position_of_id(ui.ctx(), popup_id).is_some() {
 			popup = popup.at_pointer_fixed();
 		}
-		let mut edit = None;
-		let mut edit_started = false;
-		let mut no_thread = None;
-		crate::timeline::message_actions(
+		use crate::message_menu::{self, Choice, Offer};
+		let choice = message_menu::show(
 			popup,
-			(
-				message,
-				link.as_deref(),
-				&timeline.extension_actions,
-				&mut timeline.extension_request,
-			),
-			(own, can_reply, can_edit, can_delete, false),
-			(None, &mut self.reply_request),
-			(&mut edit, &mut edit_started),
-			&mut self.deleting,
-			(&mut None, &mut None),
-			(
-				can_pin,
-				state.is_pinned(message.channel, id),
-				&mut timeline.pin_request,
-			),
-			state
-				.can_inbox()
-				.then_some((&mut timeline.save_request, &mut timeline.reminder_custom)),
-			(false, &mut no_thread),
-			(state.can_forward(id), &mut timeline.forward_request),
-			Vec::new(),
-			&mut timeline.context_request,
-			(false, None, false),
-			message
-				.reactions
-				.as_ref()
-				.filter(|_| state.can_read_history(message.channel))
-				.and_then(|items| items.first())
-				.map(|reaction| (reaction.emoji.clone(), &mut timeline.reaction_users)),
+			message,
+			Offer {
+				link: link.as_deref(),
+				extensions: &timeline.extension_actions,
+				reactions: message
+					.reactions
+					.as_ref()
+					.filter(|_| state.can_read_history(message.channel))
+					.and_then(|items| items.first())
+					.map(|reaction| reaction.emoji.clone()),
+				own,
+				can_edit,
+				can_delete,
+				can_reply,
+				can_forward: state.can_forward(id),
+				can_save: state.can_inbox(),
+				pin: (can_pin, state.is_pinned(message.channel, id)),
+				..Offer::default()
+			},
 		);
-		if edit.is_some() {
-			self.edit_request = edit;
+		match choice {
+			Some(Choice::Edit) => {
+				self.edit_request = Some((message.channel, id, message.content.clone()));
+			}
+			Some(Choice::Reply) => self.reply_request = Some(id),
+			Some(Choice::Delete) => self.deleting = Some((message.channel, id)),
+			Some(Choice::Forward) => timeline.forward_request = Some(id),
+			Some(Choice::Pin(pin)) => timeline.pin_request = Some((message.channel, id, pin)),
+			Some(Choice::Save(due)) => timeline.save_request = Some((message.channel, id, due)),
+			Some(Choice::CustomReminder) => timeline.reminder_custom = Some((message.channel, id)),
+			Some(Choice::Reactions(emoji)) => timeline.reaction_users = Some((id, emoji, true)),
+			Some(Choice::Extension(action)) => {
+				timeline.extension_request = Some((
+					action,
+					message.display_text().into_owned(),
+					crate::extensions_ui::MessageTarget {
+						channel: message.channel,
+						message: id,
+						author: message.author.id,
+					},
+				));
+			}
+			_ => {}
 		}
 		self.toolbar = Some((id, toolbar_rect));
 	}
@@ -1538,7 +1558,7 @@ impl ThreadPaneUi {
 				profile,
 				state,
 				design::MessageCardSurface::Opaque,
-				timeline.hide_media_links,
+				Some(revealed),
 				None,
 			)
 			.0

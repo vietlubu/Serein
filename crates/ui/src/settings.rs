@@ -109,7 +109,7 @@ impl Page {
 	fn icon(self) -> icons::Icon {
 		use icons::Icon;
 		match self {
-			Self::Quick => Icon::Sparkle,
+			Self::Quick | Self::AiProviders => Icon::Sparkle,
 			Self::Account => Icon::User,
 			Self::Profile => Icon::Pencil,
 			Self::Storage => Icon::Shield,

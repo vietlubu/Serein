@@ -2095,7 +2095,6 @@ post-menu-context-pin-thread = 스레드 고정
 # Context: context
 post-menu-context-pins = 고정된 메시지
 # Context: context
-post-menu-context-remove-from-favorites = 즐겨찾기에서 제거
 # Context: context
 post-menu-context-retry = 다시 시도
 # Context: context
@@ -7156,3 +7155,5 @@ composer-format-spoiler = 스포일러
 composer-format-strike = 취소선
 composer-format-underline = 밑줄
 slowmode-immune = 슬로우 모드 제한 없음
+
+keybinds-action-jump-to-oldest-unread = 가장 오래된 읽지 않은 메시지로 이동

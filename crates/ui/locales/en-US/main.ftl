@@ -2173,7 +2173,6 @@ post-menu-context-pin-thread = Pin Thread
 # Context: context
 post-menu-context-pins = Pins
 # Context: context
-post-menu-context-remove-from-favorites = Remove From Favorites
 # Context: context
 post-menu-context-retry = Retry
 # Context: context
@@ -7323,3 +7322,5 @@ inbox-reminder-time = Date and time (YYYY-MM-DD HH:MM)
 inbox-reminder-save = Save reminder
 inbox-reminder-invalid = Use the format YYYY-MM-DD HH:MM.
 inbox-reminder-past = Choose a time in the future.
+
+keybinds-action-jump-to-oldest-unread = Jump to oldest unread message

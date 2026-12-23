@@ -2704,10 +2704,6 @@ impl TimelineView {
 		std::mem::swap(&mut self.audio, &mut other.audio);
 		std::mem::swap(&mut self.opening, &mut other.opening);
 		std::mem::swap(&mut self.browser_opening, &mut other.browser_opening);
-		std::mem::swap(
-			&mut self.truncated_translation,
-			&mut other.truncated_translation,
-		);
 		std::mem::swap(&mut self.viewing, &mut other.viewing);
 		std::mem::swap(&mut self.embed_viewing, &mut other.embed_viewing);
 		std::mem::swap(&mut self.mark_channel_reads, &mut other.mark_channel_reads);
@@ -3105,7 +3101,7 @@ impl TimelineView {
 				profile,
 				state,
 				card,
-				self.hide_media_links,
+				Some(text),
 				None,
 			) {
 				self.gif_favorite = Some(gif);
@@ -6322,6 +6318,7 @@ impl TimelineView {
 									can_delete,
 									can_clear_embeds,
 									pin: (can_pin, state.is_pinned(message.channel, id)),
+									can_save: state.can_inbox(),
 									can_mark_read,
 									can_mark_unread,
 									can_speak: self.can_speak && translate,
@@ -6373,6 +6370,12 @@ impl TimelineView {
 								}
 								Some(Choice::Pin(pin)) => {
 									self.pin_request = Some((message.channel, id, pin));
+								}
+								Some(Choice::Save(due)) => {
+									self.save_request = Some((message.channel, id, due));
+								}
+								Some(Choice::CustomReminder) => {
+									self.reminder_custom = Some((message.channel, id));
 								}
 								Some(Choice::MarkRead) => self.mark_read = Some(id),
 								Some(Choice::MarkUnread) => self.mark_unread = Some(id),
@@ -6731,9 +6734,9 @@ impl TimelineView {
 		// A see-through surface (window transparency or a background image) cannot hide messages
 		// without also tinting what shows through, so its ramp only ever reaches the surface's
 		// own tint, and at the live edge, where the reserved strip is empty, it is skipped.
-		let slowmode = state
-			.selected
-			.filter(|channel| state.slowmode(*channel).is_some() && state.can_compose(*channel));
+		let slowmode = state.selected.filter(|channel| {
+			state.channel(*channel).is_some_and(|c| c.slowmode > 0) && state.can_compose(*channel)
+		});
 		let backdrop = crate::design::ConversationBackdrop::of(ui).unwrap_or_else(|| {
 			crate::design::ConversationBackdrop::flat(crate::design::section_surface(
 				ui,

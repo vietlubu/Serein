@@ -1,7 +1,7 @@
 //! Forum post menus share the bounded channel action worker and local favorites.
 use crate::{
 	channel_menu::{favorite_row, row},
-	dialog,
+	design, dialog,
 	menu::{self, Item},
 	shortcuts::ShortcutView,
 	user_menu,
@@ -627,7 +627,12 @@ impl PostMenu {
 							.truncate(),
 						);
 						ui.add_space(12.0);
-						crate::settings::nav_item(ui, "channel-menu-editor-overview", true);
+						crate::settings::nav_icon_item(
+							ui,
+							"channel-menu-editor-overview",
+							crate::icons::Icon::Gear,
+							true,
+						);
 						ui.add_space(16.0);
 						ui.separator();
 						ui.add_space(12.0);
@@ -798,13 +803,6 @@ fn tags_menu(ui: &mut egui::Ui, state: &State, post: Id, available: bool) -> Opt
 			}
 		});
 	picked
-}
-
-fn frame(ctx: &egui::Context) -> egui::Frame {
-	egui::Frame::popup(&ctx.style_of(ctx.theme()))
-		.fill(design::palette_for(ctx).chat)
-		.inner_margin(8)
-		.corner_radius(8)
 }
 
 /// "Post" inside a forum, "Thread" anywhere else; both use the same bounded channel actions.

@@ -512,8 +512,6 @@ pub struct MessagingUi {
 	archive_parent: Option<Id>,
 	thread_create: thread_create::ThreadCreateUi,
 	thread_pane: thread_pane::ThreadPaneUi,
-	/// Unloaded thread and origin to peek once its channel reference read lands.
-	thread_peek: Option<(Id, Id)>,
 	new_message: new_message::NewMessageUi,
 	forum: forum::ForumUi,
 	scroll: scroll::Session,
@@ -6861,13 +6859,10 @@ impl MessagingUi {
 		if markdown::take_never_ask(&ctx) {
 			self.reading_preferences.confirm_external_links = false;
 		}
-		let truncated = self.timeline.truncated_translation.is_some()
-			&& self.timeline.truncated_translation == self.timeline.browser_opening;
-		markdown::confirm_external_link_noting(
+		markdown::confirm_external_link(
 			&ctx,
 			&mut self.timeline.browser_opening,
 			self.reading_preferences.confirm_external_links,
-			truncated,
 		);
 		markdown::confirm_external_link(
 			&ctx,
@@ -6999,8 +6994,7 @@ impl MessagingUi {
 			if let Some(command) = state.continue_mark_all_read() {
 				commands.push(command);
 			}
-			let mut commands =
-				self.show_overlays(ui, state, ctx, commands, settings_open, None, false);
+			let mut commands = self.show_overlays(ui, state, ctx, commands, settings_open, None);
 			self.escape_shortcuts(ui.ctx(), state, &mut commands, escape_ready);
 			// No sidebar runs in this layout, so a Threads request raised this frame opens here.
 			self.take_archive_request(state, &mut commands);
@@ -7211,7 +7205,8 @@ impl MessagingUi {
 			self.sync_split(state, ui.available_width(), &mut commands)
 		};
 		let selected_forum = selected_forum || split.is_some_and(|pair| pair.forum);
-		let thread_pane_open = split.is_none() && !search_open
+		let thread_pane_open = split.is_none()
+			&& !search_open
 			&& !selected_voice
 			&& (creating || (wide_members && state.thread_pane().is_some()));
 		let show_members = !selected_voice
@@ -7497,7 +7492,11 @@ impl MessagingUi {
 				let header_in_call = !search_open && self.dm_call_stage(state).is_some();
 				if let Some(pair) = split {
 					self.split_parent_header(ui, state, pair, &mut commands);
-				} else if !search_open && !header_above_members && !header_in_call && dm_recipient.is_none() {
+				} else if !search_open
+					&& !header_above_members
+					&& !header_in_call
+					&& dm_recipient.is_none()
+				{
 					self.channel_header(
 						ui,
 						state,
@@ -7640,7 +7639,6 @@ impl MessagingUi {
 			commands,
 			settings_open,
 			Some(selected_forum),
-			wide_members,
 		);
 		self.escape_shortcuts(ui.ctx(), state, &mut commands, escape_ready);
 		commands
@@ -8060,9 +8058,7 @@ impl MessagingUi {
 	/// Dialogs, overlays, the profile card, toasts and the requests they raise: everything after
 	/// the panes, in the usual and the plugin-interface layout alike. `selected_forum` is
 	/// `None` while a plugin interface hides the forum pane: its archives then float, and no
-	/// forum visit marks posts read that the user cannot see. `wide_members` is whether a thread
-	/// can peek beside its parent; the plugin layout has no thread pane.
-	#[allow(clippy::too_many_arguments)]
+	/// forum visit marks posts read that the user cannot see.
 	fn show_overlays(
 		&mut self,
 		ui: &mut egui::Ui,
@@ -8071,7 +8067,6 @@ impl MessagingUi {
 		mut commands: Vec<Command>,
 		settings_open: bool,
 		selected_forum: Option<bool>,
-		wide_members: bool,
 	) -> Vec<Command> {
 		let forum_pane = selected_forum.is_some();
 		let selected_forum = selected_forum == Some(true);
@@ -8255,21 +8250,9 @@ impl MessagingUi {
 		{
 			commands.push(command);
 		}
-		if let Some((thread, origin)) = self.timeline.thread_open.take() {
-			// Discord peeks a thread beside its parent; narrow windows open it in full. An unloaded
-			// thread (one started without a message) is read first, then peeked.
-			if wide_members && state.channel(thread).is_none() {
-				self.thread_peek = Some((thread, origin));
-				self.timeline.channel_reference = Some(thread);
-			} else if let Some(command) = wide_members
-				.then(|| state.open_thread_pane(thread))
-				.flatten()
-			{
-				commands.push(command);
-				self.thread_pane.open(thread, origin);
-			} else {
-				self.timeline.channel_reference = Some(thread);
-			}
+		if let Some((thread, _)) = self.timeline.thread_open.take() {
+			state.close_thread_pane();
+			self.timeline.channel_reference = Some(thread);
 		}
 		if let Some(thread) = self.thread_pane.full_view.take().or(self
 			.channel_menu
@@ -8302,9 +8285,6 @@ impl MessagingUi {
 			self.timeline.channel_reference = Some(id);
 		}
 		if let Some(id) = self.timeline.channel_reference.take() {
-			if self.thread_peek.is_some_and(|(t, _)| t != id) {
-				self.thread_peek = None;
-			}
 			state.clear_channel_action_result(id);
 			self.timeline.pending_channel_reference = Some(id);
 		}
@@ -8315,24 +8295,12 @@ impl MessagingUi {
 			{
 				let guild = target.guild;
 				self.timeline.pending_channel_reference = None;
-				let peek = self
-					.thread_peek
-					.take()
-					.filter(|(t, _)| *t == id && wide_members);
-				if let Some((thread, origin)) = peek
-					&& let Some(command) = state.open_thread_pane(thread)
-				{
+				self.guild = guild;
+				if let Some(command) = state.select(id) {
 					commands.push(command);
-					self.thread_pane.open(thread, origin);
-				} else {
-					self.guild = guild;
-					if let Some(command) = state.select(id) {
-						commands.push(command);
-					}
 				}
 			} else if state.channel_action_status(id).is_some() {
 				self.timeline.pending_channel_reference = None;
-				self.thread_peek = None;
 			} else if let Some(guild) = state
 				.selected
 				.and_then(|selected| state.channel(selected))
@@ -8343,7 +8311,6 @@ impl MessagingUi {
 				}
 			} else {
 				self.timeline.pending_channel_reference = None;
-				self.thread_peek = None;
 			}
 		}
 		if let Some((channel, message)) = self.timeline.leave_read.take()
@@ -11855,19 +11822,22 @@ mod composer_tests {
 			key(egui::Key::ArrowUp, egui::Modifiers::ALT),
 		);
 		assert_eq!(state.selected, Some(Id(11)));
-		frame(
-			&ctx,
-			&mut view,
-			&mut state,
-			key(egui::Key::OpenBracket, egui::Modifiers::COMMAND),
-		);
+		let (back, forward, modifiers) = if cfg!(target_os = "macos") {
+			(
+				egui::Key::OpenBracket,
+				egui::Key::CloseBracket,
+				egui::Modifiers::COMMAND,
+			)
+		} else {
+			(
+				egui::Key::ArrowLeft,
+				egui::Key::ArrowRight,
+				egui::Modifiers::ALT,
+			)
+		};
+		frame(&ctx, &mut view, &mut state, key(back, modifiers));
 		assert_eq!(state.selected, Some(Id(10)));
-		frame(
-			&ctx,
-			&mut view,
-			&mut state,
-			key(egui::Key::CloseBracket, egui::Modifiers::COMMAND),
-		);
+		frame(&ctx, &mut view, &mut state, key(forward, modifiers));
 		assert_eq!(state.selected, Some(Id(11)));
 		view.search.open = true;
 		frame(&ctx, &mut view, &mut state, vec![]);

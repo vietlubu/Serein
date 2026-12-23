@@ -112,7 +112,7 @@ widget that already copied in the pass (a focused text edit with a selection) ke
 clipboard. `is_dragging` and `selection_rect` let Serein scroll the timeline while a selection
 is dragged past its edge and keep right-clicks outside the shown selection for their own menus.
 
-Patch 0035 skips empty ranges at the edges of a selection across labels, whether ordered or
+Patch 0037 skips empty ranges at the edges of a selection across labels, whether ordered or
 unordered. A single clicked label still supports upstream's whole-label copy shortcut.
 Serein's bidi selection engine (`crates/ui/src/select`) is separate. Limit: Copy pressed in the
 same pass a drag moves an end past a label that the drag rules skip (a centered rule outside
@@ -268,7 +268,7 @@ Layout, shaping and atlas budgeting are unchanged.
 
 ## Serein patch: rubber-band spring ends at the edge
 
-Patch 0034: `ScrollArea` remembers whether last frame's step left the offset springing back
+Patch 0036: `ScrollArea` remembers whether last frame's step left the offset springing back
 past the edge (`State::springing`). If the content grows or the app sets
 `vertical_scroll_offset` before the spring arrives, the offset is back within bounds; the
 spring's velocity is then dropped instead of coasting as a fling. Serein's timeline sets the

@@ -2531,30 +2531,6 @@ mod tests {
 	}
 
 	#[test]
-	fn collapsed_message_requests_defaults_open_and_persists_across_reopens() {
-		let legacy: AppPreferences = serde_json::from_str("{}").unwrap();
-		assert!(!legacy.message_requests_collapsed);
-		let root =
-			std::env::temp_dir().join(format!("serein-message-requests-{}", std::process::id()));
-		std::fs::create_dir(&root).unwrap();
-		let path = root.join("preferences.sqlite3");
-		for collapsed in [true, false] {
-			{
-				let store = LocalStore::open(&path).unwrap();
-				let mut preferences = store.app_preferences().unwrap();
-				assert_eq!(preferences.message_requests_collapsed, !collapsed);
-				preferences.message_requests_collapsed = collapsed;
-				store.save_app_preferences(&preferences).unwrap();
-			}
-			let store = LocalStore::open(&path).unwrap();
-			assert_eq!(
-				store.app_preferences().unwrap().message_requests_collapsed,
-				collapsed
-			);
-		}
-		std::fs::remove_dir_all(root).unwrap();
-	}
-	#[test]
 	fn ai_preferences_keep_legacy_translation_settings_and_save_separate_models() {
 		let mut preferences: AppPreferences = serde_json::from_str(
 			r#"{

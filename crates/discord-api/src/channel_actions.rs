@@ -1,7 +1,8 @@
 //! Documented channel administration routes and isolated unofficial user settings writes.
 use crate::{DiscordApi, Failure};
 use client_core::channel_actions::{
-	Action, Edit, ForumEdit, HIDE_AFTER, Mute, Outcome, PostDetails, REQUIRE_TAG, SPOILER, VoiceEdit,
+	Action, Edit, ForumEdit, HIDE_AFTER, Mute, Outcome, PostDetails, REQUIRE_TAG, SPOILER,
+	VoiceEdit,
 };
 use model::{Id, permissions};
 use serde_json::{Value, json};

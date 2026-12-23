@@ -7123,3 +7123,5 @@ translation-language-description = Mesajdaki dünya simgesi, seçilen hizmete ya
 translation-language-follow = Serein ile aynı dil
 translation-language-label = Çeviri dili
 translation-model-label = Model
+
+keybinds-action-jump-to-oldest-unread = En eski okunmamış mesaja git
