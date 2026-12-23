@@ -187,6 +187,7 @@ mod tests {
 			parent_id: None,
 			kind,
 			name: "Synthetic".into(),
+			topic: None,
 			position: 0,
 			recipients: vec![],
 			last_message: None,
@@ -223,6 +224,9 @@ mod tests {
 			user: Some(crate::tests::message(1).author),
 			guilds: vec![Guild {
 				banner: None,
+				premium_tier: None,
+				premium_subscription_count: None,
+				premium_progress_bar_enabled: None,
 				default_message_notifications: None,
 				stickers: None,
 				emojis: None,
