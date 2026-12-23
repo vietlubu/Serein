@@ -2185,7 +2185,6 @@ post-menu-context-pin-thread = Pin Thread
 # Context: context
 post-menu-context-pins = Pins
 # Context: context
-post-menu-context-remove-from-favorites = Remove From Favorites
 # Context: context
 post-menu-context-retry = Retry
 # Context: context
@@ -7407,7 +7406,6 @@ server-guide-response-invalid = Server guide response was invalid
 server-guide-queue-error = Server guide was not queued; try again
 server-guide-history-full = Automatic guide completion is paused because this session has reached its safe history limit. Check your progress in the official client.
 server-members-ban-partial-error = Discord could not ban some of these members
-
 channels-roles-discard = Discard
 channels-roles-preview = Possible roles from selected answers
 channels-roles-unknown = Role information unavailable
@@ -7430,3 +7428,5 @@ inbox-mention-count =
     }
 inbox-unreads = Unreads
 inbox-mark-visible-read = Mark visible as read
+
+keybinds-action-jump-to-oldest-unread = Jump to oldest unread message

@@ -294,10 +294,9 @@ impl ThreadCreateUi {
 				|| (!host.upload_busy
 					&& (!files
 						|| (scope.can_attach(state)
-							&& host
-								.selected_files()
-								.iter()
-								.all(|(_, bytes)| *bytes <= state.upload_limit())))
+							&& host.selected_files().iter().all(|(_, bytes)| {
+								*bytes <= state.upload_limit_in(channel).bytes
+							})))
 					&& (staged || !host.parked_thread_creation_files.contains(&channel))));
 		let submit = self
 			.composer
@@ -565,7 +564,12 @@ impl Composer {
 					.show(ui, |ui| {
 						if staged && (files || host.attachment_loading != 0) {
 							ui.add_enabled_ui(request.submitted.is_none(), |ui| {
-								host.attachment_tray(ui, state, false, state.upload_limit());
+								host.attachment_tray(
+									ui,
+									state,
+									false,
+									state.upload_limit_in(request.channel),
+								);
 							});
 						}
 						ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -814,9 +818,14 @@ mod tests {
 
 		view.timeline.thread_open = Some((thread, thread));
 		frame(&mut view, &mut state, vec![]);
-		assert_eq!(state.thread_pane().unwrap().thread, thread);
+		assert_eq!(state.selected, Some(thread));
+		frame(&mut view, &mut state, vec![]);
+		assert_eq!(
+			view.split.pair().map(|pair| (pair.parent, pair.thread)),
+			Some((parent, thread))
+		);
 		assert!(!view.show_thread_creation(&state));
-		state.close_thread_pane();
+		state.select(parent);
 		frame(&mut view, &mut state, vec![]);
 		assert!(view.show_thread_creation(&state));
 		assert_eq!(

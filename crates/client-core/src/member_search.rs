@@ -298,7 +298,7 @@ impl State {
 		result: Result<Vec<Member>, Failure>,
 	) {
 		if !request.valid()
-			|| !self.searches_in(request.channel, request.slot)
+			|| (request.slot != CHANNEL_EDITOR && !self.searches_in(request.channel, request.slot))
 			|| !self.gateway_connected
 			|| !self.can_view(request.channel)
 			|| self.channel(request.channel).and_then(|c| c.guild) != Some(request.guild)

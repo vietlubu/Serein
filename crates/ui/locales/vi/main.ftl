@@ -7292,3 +7292,5 @@ inbox-mark-visible-read = Đánh dấu mục hiển thị là đã đọc
 
 
 slowmode-immune = Không bị giới hạn bởi chế độ chậm
+
+keybinds-action-jump-to-oldest-unread = Chuyển đến tin nhắn chưa đọc cũ nhất

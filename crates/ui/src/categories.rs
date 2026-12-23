@@ -2868,6 +2868,9 @@ mod tests {
 			}),
 			guilds: vec![model::Guild {
 				banner: None,
+				premium_tier: None,
+				premium_subscription_count: None,
+				premium_progress_bar_enabled: None,
 				default_message_notifications: None,
 				stickers: None,
 				id: Id(100),
