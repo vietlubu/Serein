@@ -3440,10 +3440,11 @@ impl MessagingUi {
 				{
 					commands.push(command);
 				}
-				if let Some(id) = select
-					&& let Some(command) = state.select(id)
-				{
-					commands.push(command);
+				if let Some(id) = select {
+					self.split.open_full(id);
+					if let Some(command) = state.select(id) {
+						commands.push(command);
+					}
 				}
 				self.apply_voice_join(state, commands);
 				self.take_archive_request(state, commands);
@@ -3928,6 +3929,11 @@ impl MessagingUi {
 		let shortcuts_available = self.shortcuts_available(state);
 		let compact_thread_header = ui.available_width() < 640.0
 			&& channel.as_ref().is_some_and(|c| matches!(c.kind, 10..=12));
+		// Set only for the parent's column: a kept pair can have no column of its own on screen.
+		let beside = self
+			.split
+			.pair()
+			.filter(|pair| state.selected == Some(pair.parent));
 		ui.horizontal_centered(|ui| {
 			ui.spacing_mut().item_spacing.x = 8.0;
 			let voice_chat_label = language.text(if self.voice_chat_open {
@@ -3985,7 +3991,7 @@ impl MessagingUi {
 					}
 				}
 				Some(c) => {
-					let parent = (self.split.pair().is_none() && matches!(c.kind, 10..=12))
+					let parent = matches!(c.kind, 10..=12)
 						.then_some(c.parent_id)
 						.flatten()
 						.and_then(|id| state.channel(id))
@@ -4099,10 +4105,10 @@ impl MessagingUi {
 					}
 				}
 				// Beside an open post the forum's header keeps only the forum's own tools.
-				let listing = self.split.pair().is_some_and(|pair| pair.forum);
+				let listing = beside.is_some_and(|pair| pair.forum);
 				if state.selected.is_some() && !selected_voice {
 					// A parent channel beside its thread has no room for the search field.
-					let narrow = self.split.pair().is_some();
+					let narrow = beside.is_some();
 					if narrow {
 						if !listing
 							&& ui
@@ -4206,7 +4212,7 @@ impl MessagingUi {
 						(icons::Icon::Profile, language.text("show-user-profile"))
 					};
 					if !listing && icons::toggle(ui, icon, 32.0, show_members, &label).clicked() {
-						if self.split.pair().is_some() {
+						if beside.is_some() {
 							// The thread's column makes room for the parent's member list.
 							*self.members_preference(state) = true;
 							self.split.close();
@@ -7402,7 +7408,6 @@ impl MessagingUi {
 			(voice_beside, beside) = (true, true);
 			self.split_voice_chat(ui, state, channel, &mut commands);
 		}
-		let split = split.filter(|_| self.split.pair().is_some());
 		let body = ui.available_rect_before_wrap();
 		egui::CentralPanel::default()
 			.frame(

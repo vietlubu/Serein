@@ -820,10 +820,7 @@ mod tests {
 		frame(&mut view, &mut state, vec![]);
 		assert_eq!(state.selected, Some(thread));
 		frame(&mut view, &mut state, vec![]);
-		assert_eq!(
-			view.split.pair().map(|pair| (pair.parent, pair.thread)),
-			Some((parent, thread))
-		);
+		assert!(view.split.pair().is_none(), "a channel's thread opens full");
 		assert!(!view.show_thread_creation(&state));
 		state.select(parent);
 		frame(&mut view, &mut state, vec![]);
