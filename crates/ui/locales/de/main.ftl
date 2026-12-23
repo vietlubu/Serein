@@ -7259,3 +7259,5 @@ translation-language-description = Die Weltkugel an einer Nachricht sendet nur d
 translation-language-follow = Gleiche Sprache wie Serein
 translation-language-label = Übersetzen in
 translation-model-label = Modell
+
+keybinds-action-jump-to-oldest-unread = Zur ältesten ungelesenen Nachricht springen

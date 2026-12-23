@@ -7169,3 +7169,5 @@ translation-language-description = 按一下訊息上的地球圖示，只會將
 translation-language-follow = 與 Serein 的語言相同
 translation-language-label = 目標語言
 translation-model-label = 模型
+
+keybinds-action-jump-to-oldest-unread = 跳至最早的未讀訊息

@@ -7245,3 +7245,5 @@ translation-language-description = Il globo su un messaggio invia al servizio se
 translation-language-follow = Stessa lingua di Serein
 translation-language-label = Traduci in
 translation-model-label = Modello
+
+keybinds-action-jump-to-oldest-unread = Vai al messaggio non letto più vecchio

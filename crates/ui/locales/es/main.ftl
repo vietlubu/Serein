@@ -7252,3 +7252,5 @@ translation-language-description = El icono del globo en un mensaje envía solo 
 translation-language-follow = Mismo idioma que Serein
 translation-language-label = Traducir a
 translation-model-label = Modelo
+
+keybinds-action-jump-to-oldest-unread = Ir al mensaje sin leer más antiguo

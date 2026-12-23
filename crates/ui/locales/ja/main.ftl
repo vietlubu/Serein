@@ -7141,3 +7141,5 @@ translation-language-description = メッセージの地球アイコンを押す
 translation-language-follow = Serein の表示言語と同じ
 translation-language-label = 翻訳先の言語
 translation-model-label = モデル
+
+keybinds-action-jump-to-oldest-unread = 最も古い未読メッセージに移動

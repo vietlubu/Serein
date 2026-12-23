@@ -7257,3 +7257,5 @@ translation-language-description = Le globe d’un message envoie uniquement le 
 translation-language-follow = Même langue que Serein
 translation-language-label = Traduire en
 translation-model-label = Modèle
+
+keybinds-action-jump-to-oldest-unread = Aller au plus ancien message non lu

@@ -7332,3 +7332,5 @@ composer-format-spoiler = Спойлер
 composer-format-strike = Зачёркнутый
 composer-format-underline = Подчёркнутый
 slowmode-immune = Медленный режим на вас не действует
+
+keybinds-action-jump-to-oldest-unread = Перейти к самому старому непрочитанному сообщению

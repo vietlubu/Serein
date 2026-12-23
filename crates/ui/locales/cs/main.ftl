@@ -7300,3 +7300,5 @@ translation-language-description = Ikona zeměkoule u zprávy odešle vybrané s
 translation-language-follow = Stejný jazyk jako Serein
 translation-language-label = Překládat do
 translation-model-label = Model
+
+keybinds-action-jump-to-oldest-unread = Přejít na nejstarší nepřečtenou zprávu

@@ -32,6 +32,7 @@ pub(super) struct Offer<'a> {
 	/// Whether pinning is allowed here, and whether the message is pinned already.
 	pub pin: (bool, bool),
 	pub can_mark_read: bool,
+	pub can_save: bool,
 	pub can_mark_unread: bool,
 	pub can_speak: bool,
 	pub commands: Vec<Command>,
@@ -49,6 +50,8 @@ pub(super) enum Choice {
 	Forward,
 	Thread,
 	Pin(bool),
+	Save(Option<i128>),
+	CustomReminder,
 	MarkRead,
 	MarkUnread,
 	Speak,
@@ -239,6 +242,27 @@ fn rows(
 			Icon::Close,
 			Choice::ClearEmbeds(direct),
 		);
+	}
+	if offer.can_save {
+		if Item::key("timeline-message-actions-bookmark-message")
+			.icon(Icon::Bookmark)
+			.pick(ui)
+		{
+			choice = Some(Choice::Save(None));
+		}
+		Item::key("timeline-message-actions-create-reminder")
+			.icon(Icon::Bell)
+			.submenu(ui, |ui| {
+				for at in crate::search::RemindAt::ALL {
+					if Item::key(at.label()).pick(ui) {
+						choice = Some(Choice::Save(Some(at.due())));
+					}
+				}
+				menu::separator(ui);
+				if Item::key("inbox-remind-custom").pick(ui) {
+					choice = Some(Choice::CustomReminder);
+				}
+			});
 	}
 	if offer.can_delete
 		&& Item::key("timeline-message-actions-delete-message")

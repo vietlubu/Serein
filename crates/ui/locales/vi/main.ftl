@@ -7227,3 +7227,5 @@ inbox-reminder-invalid = Dùng định dạng YYYY-MM-DD HH:MM.
 inbox-reminder-past = Hãy chọn một thời điểm trong tương lai.
 
 slowmode-immune = Không bị giới hạn bởi chế độ chậm
+
+keybinds-action-jump-to-oldest-unread = Chuyển đến tin nhắn chưa đọc cũ nhất
