@@ -490,8 +490,11 @@ pub struct MessagingUi {
 	channel_list_view: Option<(egui::Rect, f32)>,
 	/// The channel-list row being dragged, as it looked when it was picked up.
 	lifted_row: Option<drag::Lifted>,
-	/// History navigation's destination, revealed and flashed by the channel list.
+	/// The open channel after history navigation or a server switch, revealed and flashed by the
+	/// channel list.
 	nav_reveal: Option<categories::NavReveal>,
+	/// Server the channel list last drew, `None` for Home.
+	channel_list_guild: Option<Id>,
 	channel_move: Option<(Id, client_core::channel_actions::Action)>,
 	search: search::SearchUi,
 	settings: settings::Settings,
