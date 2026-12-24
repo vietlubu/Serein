@@ -532,7 +532,8 @@ fn shelf_row(rows: &[CachedRow], index: usize) -> bool {
 
 /// Thread rows start after the spine's elbow, aligned under their parent's name.
 const THREAD_INDENT: f32 = 26.0;
-/// History navigation's destination row: scrolled into view once, then flashed.
+/// The open channel's row after history navigation or a server switch: scrolled into view once,
+/// then flashed.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct NavReveal {
 	pub channel: Id,
@@ -828,6 +829,12 @@ impl MessagingUi {
 			+ home.len();
 		let now = ui.input(|input| input.time);
 		let mut reveal_offset = None;
+		if std::mem::replace(&mut self.channel_list_guild, self.guild) != self.guild {
+			self.nav_reveal = state.selected.map(|channel| NavReveal {
+				channel,
+				since: None,
+			});
+		}
 		if let Some(reveal) = self.nav_reveal {
 			if state.selected != Some(reveal.channel)
 				|| reveal.since.is_some_and(|since| now - since >= NAV_FLASH)
@@ -2844,7 +2851,7 @@ mod tests {
 		assert!(view.archive_parent.is_none());
 	}
 	#[test]
-	fn history_navigation_reveals_off_screen_row() {
+	fn history_navigation_and_server_switch_reveal_off_screen_row() {
 		let mut state = State {
 			user: Some(model::User {
 				id: Id(2),
@@ -2901,6 +2908,18 @@ mod tests {
 		.drop_without_applying_deltas();
 		assert!(view.nav_reveal.unwrap().since.is_some());
 		assert!(view.channel_list_view.unwrap().1 > 0.0);
+		// Coming back to a server reveals its open channel over the list's remembered offset.
+		state.select(Id(1));
+		for guild in [None, Some(Id(100))] {
+			view.guild = guild;
+			ctx.run_ui(frame(), |ui| {
+				view.channel_list(ui, &mut state);
+			})
+			.drop_without_applying_deltas();
+		}
+		assert_eq!(view.nav_reveal.unwrap().channel, Id(1));
+		assert!(view.nav_reveal.unwrap().since.is_some());
+		assert_eq!(view.channel_list_view.unwrap().1, 0.0);
 		// A destination hidden in a collapsed category must not leave a reveal pending forever.
 		state.channels.push(channel(200, 4, 0, None));
 		state.channels.push(channel(201, 0, 0, Some(Id(200))));
