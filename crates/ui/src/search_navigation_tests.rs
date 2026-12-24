@@ -902,14 +902,19 @@ fn search_field_value(nodes: &[egui::accesskit::Node]) -> Option<&str> {
 		.and_then(|node| node.value())
 }
 
-/// A settled client whose open conversation is a thread of a text channel.
+/// A settled client whose open conversation is a forum post, the only thread that splits.
 fn thread_client(width: f32) -> (egui::Context, MessagingUi, State) {
 	let mut state = test_support::demo_state();
 	state.auth = client_core::auth::AuthState::Authenticated;
 	state.gateway_connected = true;
-	let mut thread = state.channel(Id(20)).unwrap().clone();
+	let mut thread = state
+		.channels
+		.iter()
+		.find(|channel| channel.kind == 15)
+		.unwrap()
+		.clone();
+	thread.parent_id = Some(thread.id);
 	thread.id = THREAD;
-	thread.parent_id = Some(Id(20));
 	thread.kind = 11;
 	thread.name = "synthetic-thread".into();
 	thread.member_list_id = None;
@@ -937,10 +942,13 @@ fn narrow_thread_header_search_accepts_typing() {
 		button(&nodes, "split-more").is_none(),
 		"no split at this width"
 	);
-	let bounds = button(&nodes, "search-conversation")
+	let label = super::search::scope_hint(&state);
+	let bounds = nodes
+		.iter()
+		.find(|node| node.label() == Some(label.as_str()))
 		.and_then(|node| node.bounds())
-		.expect("the header draws the search icon");
-	let icon = egui::pos2(
+		.expect("the header draws the search pill");
+	let pill = egui::pos2(
 		((bounds.x0 + bounds.x1) / 2.0) as f32,
 		((bounds.y0 + bounds.y1) / 2.0) as f32,
 	);
@@ -951,9 +959,9 @@ fn narrow_thread_header_search_accepts_typing() {
 			&mut state,
 			600.0,
 			vec![
-				egui::Event::PointerMoved(icon),
+				egui::Event::PointerMoved(pill),
 				egui::Event::PointerButton {
-					pos: icon,
+					pos: pill,
 					button: egui::PointerButton::Primary,
 					pressed,
 					modifiers: egui::Modifiers::NONE,
