@@ -4143,10 +4143,9 @@ impl TimelineView {
 								});
 							}
 							// A poll result's reference opens through its result card instead.
-							if let Some(reply) = message
-								.reply_to
-								.filter(|reply| message.kind != 46 && !is_starter && *reply != message.id)
-							{
+							if let Some(reply) = message.reply_to.filter(|reply| {
+								message.kind != 46 && !is_starter && *reply != message.id
+							}) {
 								reference_row(ui, |ui| {
 									// Reuse only loaded content; never fetch a thread while painting.
 									// Like Discord, a reply never previews a known blocked
@@ -10405,6 +10404,49 @@ mod tests {
 			assert_eq!(view.viewing, None, "the viewer closes with its message");
 			assert!(state.request_thread_starter().is_none(), "nothing to fetch");
 		}
+	}
+	#[test]
+	fn thread_starter_named_by_its_marker_follows_that_message_only() {
+		let (mut state, thread, parent, request) = thread_awaiting_starter(0);
+		land_starter(
+			&mut state,
+			thread,
+			request,
+			test_support::message(thread.0, parent),
+		);
+		// The marker row can point at a message whose ID is not the thread's.
+		let original = Id(thread.0 - 1);
+		let mut marker = test_support::message(thread.0 + 1, thread);
+		marker.kind = 21;
+		marker.reply_to = Some(original);
+		state.timeline.insert(marker, false, false).unwrap();
+		let Some(client_core::Command::ThreadStarter {
+			message, request, ..
+		}) = state.request_thread_starter()
+		else {
+			panic!("the marker's message is read");
+		};
+		assert_eq!(message, original);
+		let mut starter = test_support::message(original.0, parent);
+		starter.attachments = vec![image_upload(10)];
+		land_starter(&mut state, thread, request, starter);
+		for (id, left) in [(thread, 1), (original, 0)] {
+			let patch = attachments_patch(parent, id, vec![]);
+			apply_event(&mut state, client_core::Event::Patch(patch));
+			assert_eq!(
+				state.thread_starter().map(|m| m.attachments.len()),
+				Some(left)
+			);
+		}
+		for (id, kept) in [(thread, true), (original, false)] {
+			let deletion = client_core::Event::Delete {
+				channel: parent,
+				id,
+			};
+			apply_event(&mut state, deletion);
+			assert_eq!(state.thread_starter().is_some(), kept);
+		}
+		assert!(state.request_thread_starter().is_none(), "nothing to fetch");
 	}
 	#[test]
 	fn thread_starter_fetch_overtaken_by_an_edit_is_fetched_again() {
