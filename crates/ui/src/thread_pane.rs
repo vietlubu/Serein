@@ -318,7 +318,7 @@ impl ThreadPaneUi {
 							crate::pending::show(
 								ui,
 								pending,
-								(true, 8, false, u64::MAX - 64 + index as u64),
+								(true, 8, false, u64::MAX - 64 + index as u64, false),
 								state,
 								(
 									&mut host.avatars,
@@ -333,6 +333,7 @@ impl ThreadPaneUi {
 									&mut dismiss,
 									&mut host.cancel_upload_requested,
 								),
+								&mut host.timeline.user_action,
 							);
 						});
 					}
@@ -1077,6 +1078,8 @@ impl ThreadPaneUi {
 		hover: (Option<(Id, egui::Rect)>, Option<Id>),
 	) {
 		let colors = design::palette(ui);
+		// The add-reaction pill shows on the row whose toolbar was up last pass.
+		let hovered = hover.0.is_some_and(|(active, _)| active == message.id);
 		let grouped = message.reply_to.is_none()
 			&& previous.is_some_and(|previous| {
 				previous.author.id == message.author.id
@@ -1097,7 +1100,9 @@ impl ThreadPaneUi {
 							..Default::default()
 						})
 						.show(ui, |ui| {
-							self.content(ui, state, avatars, profile, timeline, message, thread)
+							self.content(
+								ui, state, avatars, profile, timeline, message, thread, hovered,
+							)
 						});
 					return;
 				}
@@ -1136,7 +1141,9 @@ impl ThreadPaneUi {
 								}
 							}
 						});
-						self.content(ui, state, avatars, profile, timeline, message, thread);
+						self.content(
+							ui, state, avatars, profile, timeline, message, thread, hovered,
+						);
 					});
 				});
 			});
@@ -1484,6 +1491,7 @@ impl ThreadPaneUi {
 		timeline: &mut TimelineView,
 		message: &Message,
 		thread: Id,
+		hovered: bool,
 	) {
 		let colors = design::palette(ui);
 		if message.is_system() {
@@ -1613,6 +1621,8 @@ impl ThreadPaneUi {
 			message.id,
 			state.reactions.users.as_ref(),
 			|emoji, add| state.can_react(message.id, Some(emoji), add),
+			state.can_react(message.id, None, true),
+			hovered || timeline.reaction_picker_open == Some(message.id),
 		) {
 			match action {
 				crate::reactions::Action::Reload => timeline.reaction = Some((message.id, None)),
@@ -1621,6 +1631,9 @@ impl ThreadPaneUi {
 				}
 				crate::reactions::Action::Inspect(emoji, open) => {
 					timeline.reaction_users = Some((message.id, emoji, open))
+				}
+				crate::reactions::Action::Add(anchor, trigger) => {
+					timeline.reaction_picker = Some((message.id, anchor, trigger))
 				}
 			}
 		}
