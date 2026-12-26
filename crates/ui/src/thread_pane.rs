@@ -318,7 +318,14 @@ impl ThreadPaneUi {
 							crate::pending::show(
 								ui,
 								pending,
-								(true, 8, false, u64::MAX - 64 + index as u64, false),
+								(
+									true,
+									8,
+									false,
+									u64::MAX - 64 + index as u64,
+									false,
+									host.timeline.hide_server_tags,
+								),
 								state,
 								(
 									&mut host.avatars,
