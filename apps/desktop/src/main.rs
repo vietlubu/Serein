@@ -9307,6 +9307,7 @@ mod tests {
 			.map(|c| (c.id, c.parent_id.unwrap()))
 			.expect("fixture thread under a text channel");
 		state.select(thread);
+		state.history_pending = false;
 		let Some(client_core::Command::ThreadStarter { request, .. }) =
 			state.request_thread_starter()
 		else {
