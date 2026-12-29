@@ -2,6 +2,7 @@
 //! Native egui views; emits commands without owning transports or session credentials.
 mod account_badge;
 mod account_menu;
+pub mod agent_control;
 mod archives;
 mod audio;
 mod badges;
@@ -730,6 +731,20 @@ pub struct MessagingUi {
 	/// Selected files still being inspected; shown as loading tiles in the upload tray.
 	pub attachment_loading: usize,
 	pub external_upload: external_upload::ExternalUpload,
+	/// Device-local opt-in for the local agent control IPC socket; off by default.
+	pub agent_control_enabled: bool,
+	pub agent_control_socket: String,
+	pub agent_control_status: String,
+	/// Account-local allowlist of conversations exposed to local agent control.
+	pub agent_control_preferences: model::AgentControlPreferences,
+	pub agent_control_preferences_changed: bool,
+	pub agent_control_preferences_loaded: bool,
+	pub agent_control_preferences_load_pending: bool,
+	pub agent_control_preferences_reload: bool,
+	pub agent_control_preferences_save_pending: bool,
+	pub agent_control_filter: String,
+	pub agent_send_prompt: Option<agent_control::AgentSendPrompt>,
+	pub agent_send_decision: Option<agent_control::AgentSendDecision>,
 	/// Transient problem and progress notices. Nothing here outlives its deadline.
 	pub toasts: toasts::Toasts,
 	/// Session generation and startup warnings already stated in a toast.
@@ -2140,9 +2155,22 @@ impl MessagingUi {
 			spelling: std::mem::take(&mut self.spelling),
 			// The custom font belongs to the device and stays applied.
 			custom_font: std::mem::take(&mut self.custom_font),
+			// Local agent control listener toggle belongs to the device; allowlist resets per account.
+			agent_control_enabled: self.agent_control_enabled,
+			agent_control_socket: std::mem::take(&mut self.agent_control_socket),
+			agent_control_status: std::mem::take(&mut self.agent_control_status),
 			..Self::default()
 		};
 		self.timeline.video.fullscreen_request = video_fullscreen_request;
+	}
+	pub fn restore_agent_control_preferences(
+		&mut self,
+		preferences: model::AgentControlPreferences,
+	) {
+		if !self.agent_control_preferences_changed && preferences.is_valid() {
+			self.agent_control_preferences = preferences;
+			self.agent_control_preferences_loaded = true;
+		}
 	}
 	pub fn restore_channel_preferences(&mut self, preferences: model::ChannelPreferences) {
 		if !self.channel_preferences_changed && preferences.is_valid() {
@@ -8071,6 +8099,11 @@ impl MessagingUi {
 			&mut self.draft_changes,
 			&mut self.thread_pane,
 		);
+		if let Some(prompt) = &self.agent_send_prompt
+			&& let Some(decision) = agent_control::show_confirm_modal(&ctx, prompt)
+		{
+			self.agent_send_decision = Some(decision);
+		}
 		self.search
 			.overlays(&ctx, state, &mut self.avatars, &mut commands);
 		if state.invite_challenge().is_none() {

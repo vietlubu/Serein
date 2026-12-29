@@ -6,13 +6,14 @@ license.workspace = true
 
 [features]
 default = ["development-data"]
-development-data = ["local-store/development-data", "platform/development-data"]
+development-data = ["local-store/development-data", "platform/development-data", "agent-ipc/development-data"]
 # No-op: token sign-in used to require this flag; it is now always built in.
 # Kept only so `--features developer-session` in older scripts keeps building.
 developer-session = []
 demo = ["dep:test-support", "ui/demo"]
 
 [dependencies]
+agent-ipc.workspace = true
 diagnostics.workspace = true
 extensions.workspace = true
 serde.workspace = true

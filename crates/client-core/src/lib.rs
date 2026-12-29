@@ -2358,6 +2358,38 @@ impl State {
 	pub fn prepare_text_send_to(&mut self, channel: Id, content: &str) -> Option<Command> {
 		self.prepare_message_content(channel, &[], None, true, Some(content), None)
 	}
+	/// Validate an external text send request without mutating `self.status` or UI state.
+	pub fn validate_external_text_send(
+		&self,
+		channel: Id,
+		content: &str,
+	) -> Result<(), &'static str> {
+		if !self.can_send_to(channel) {
+			return Err("Sending is unavailable with the current connection or permissions");
+		}
+		if self
+			.slowmode_remaining(channel, std::time::Instant::now())
+			.is_some()
+		{
+			return Err("Slowmode is on; wait before sending again");
+		}
+		if !model::message_options::valid(content, self.content_limit(), false) {
+			return Err("Message text is empty or too long");
+		}
+		Ok(())
+	}
+	/// Queue an explicitly confirmed external text send without disturbing drafts, replies, or `search_target`.
+	pub fn prepare_confirmed_text_send(
+		&mut self,
+		channel: Id,
+		content: &str,
+		reply: Option<Reply>,
+	) -> Option<Command> {
+		let saved_search_target = self.search_target;
+		let command = self.prepare_message_content(channel, &[], None, true, Some(content), reply);
+		self.search_target = saved_search_target;
+		command
+	}
 	/// Queue an opening message in the new thread using its own permissions and attachment batch.
 	pub fn prepare_thread_opening(
 		&mut self,
@@ -8054,5 +8086,67 @@ mod tests {
 			apply(&mut state, Event::Message(message(200)));
 			assert!(state.timeline.is_empty()); // queued live content cannot undo revocation
 		}
+	}
+
+	#[test]
+	fn external_text_send_preserves_composer_status_and_search_target() {
+		let mut state = State {
+			auth: auth::AuthState::Authenticated,
+			gateway_connected: true,
+			user: Some(User {
+				username: None,
+				primary_guild: None,
+				cosmetics: None,
+				id: Id(2),
+				name: "Owner".into(),
+				avatar: None,
+				webhook: false,
+				kind: Default::default(),
+				discriminator: 0,
+			}),
+			..Default::default()
+		};
+		state.channels.push(Channel {
+			user_limit: None,
+			bitrate: None,
+			topic: None,
+			slowmode: 0,
+			id: Id(1),
+			guild: None,
+			parent_id: None,
+			kind: 1,
+			name: "DM".into(),
+			position: 0,
+			recipients: vec![],
+			last_message: None,
+			icon: None,
+			member_list_id: None,
+			tags: None,
+			message_count: None,
+			owner: None,
+		});
+		state.selected = Some(Id(1));
+		state.status = "Keep me";
+		assert!(state.validate_external_text_send(Id(999), "hi").is_err());
+		assert!(state.validate_external_text_send(Id(1), "   ").is_err());
+		assert_eq!(state.status, "Keep me");
+
+		state.drafts.insert(Id(1), "my draft".into());
+		state.reply = Some(Reply::to(Id(50)));
+		state.search_target = Some(Id(77));
+		let cmd = state
+			.prepare_confirmed_text_send(Id(1), "from agent", Some(Reply::to(Id(88))))
+			.expect("confirmed command");
+		assert!(matches!(
+			cmd,
+			Command::Send { channel: Id(1), ref content, reply: Some(reply), .. }
+				if content == "from agent" && reply.target() == Id(88)
+		));
+		assert_eq!(
+			state.drafts.get(&Id(1)).map(String::as_str),
+			Some("my draft")
+		);
+		assert_eq!(state.reply.map(Reply::target), Some(Id(50)));
+		assert_eq!(state.search_target, Some(Id(77)));
 	}
 }

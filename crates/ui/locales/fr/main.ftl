@@ -7352,3 +7352,25 @@ export-saved-truncated =
         [one] { $count } message exporté vers { $name } (tronqué à la limite de sécurité).
        *[other] { $count } messages exportés vers { $name } (tronqué à la limite de sécurité).
     }
+
+agent-control-group = Contrôle local par agent
+agent-control-enable-label = Activer le socket de contrôle local (CLI)
+agent-control-enable-description = Autorise les outils locaux exécutés sous votre utilisateur (comme serein-ctl) à lire les conversations autorisées et à demander l'envoi de messages.
+agent-control-privacy-notice = Les conversations autorisées peuvent être lues par des outils locaux et transmises à des fournisseurs d'IA externes. L'envoi exige toujours votre confirmation dans Serein.
+agent-control-socket-label = Point de contrôle
+agent-control-copy-socket = Copier
+agent-control-status-off = Désactivé
+agent-control-status-listening = À l'écoute
+agent-control-allowed-heading = Conversations autorisées ({ $count }/{ $limit })
+agent-control-allowed-empty = Aucune conversation accessible correspondante.
+agent-control-allowed-filter = Filtrer les conversations par nom ou identifiant…
+agent-control-allowed-clear = Tout effacer
+agent-control-sign-in-hint = Connectez-vous pour choisir les conversations accessibles aux outils locaux.
+agent-control-confirm-heading = Confirmer le message d'un outil local
+agent-control-confirm-subtitle = Une CLI locale ou un agent IA a demandé l'envoi de ce message via votre compte.
+agent-control-confirm-warning = Vérifiez attentivement la destination et le texte complet avant l'envoi. Ne confirmez pas les demandes inattendues.
+agent-control-confirm-destination = Destination
+agent-control-confirm-reply = En réponse au message { $id }
+agent-control-confirm-send = Envoyer le message
+agent-control-confirm-cancel = Annuler
+agent-control-confirm-unavailable = L'envoi vers cette conversation est actuellement indisponible.

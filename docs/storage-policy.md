@@ -2301,7 +2301,6 @@ drops the tracker. The existing semaphore allows at most four admitted REST
 requests; caller queues retain their own bounds. There is no new disk storage
 or logging.
 
-
 ## Server Hub message previews
 
 Schema 29 gains an optional `messages.hub_event` column through the existing
@@ -2311,3 +2310,16 @@ The encoded field is limited to 2 KiB and counts toward eviction. Invalid data
 drops the preview. The wire decoder ignores Server Hub objects over 8 KiB.
 No raw widget payload or poll results are added to storage. A cached poll marker
 has no answer text until history refreshes.
+
+## Local agent control IPC
+
+The opt-in local agent control toggle is stored as `agent_control_enabled` inside
+the device-wide `app_preferences` JSON singleton (no schema change). It defaults to
+`false` and is omitted during serialization when `false`, keeping existing rows and
+size ceilings unchanged.
+
+Per-account conversation allowlists live in the additive SQLite table
+`agent_control_preferences(account, value)`. Each row stores a JSON object bounded
+by a SQL `CHECK` constraint and Rust validation to 4,096 UTF-8 bytes and at most
+128 unique non-zero decimal channel IDs. `forget_account` deletes the account's row,
+and no message ring buffer or IPC history is persisted on disk.

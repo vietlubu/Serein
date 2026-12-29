@@ -6,9 +6,10 @@ license.workspace = true
 
 [features]
 default = []
-development-data = []
+development-data = ["agent-ipc/development-data"]
 
 [dependencies]
+agent-ipc.workspace = true
 client-core.workspace = true
 cpal = { version = "=0.18.2", default-features = false }
 model.workspace = true

@@ -1,0 +1,550 @@
+//! Lightweight CLI client for Serein's opt-in local agent control IPC socket.
+
+use agent_ipc::{
+	ChannelFilter, ChannelsParams, DEFAULT_SEND_TIMEOUT_MS, DEFAULT_WAIT_TIMEOUT_MS, Endpoint,
+	ErrorCode, InboxParams, MAX_CHANNELS_LIMIT, MAX_INBOX_LIMIT, MAX_MESSAGES_LIMIT,
+	MAX_SEND_TEXT_BYTES, MAX_SEND_TIMEOUT_MS, MAX_WAIT_CHANNELS, MAX_WAIT_TIMEOUT_MS,
+	MIN_SEND_TIMEOUT_MS, MIN_WAIT_TIMEOUT_MS, MessagesParams, Method, Request, Response,
+	ResponseData, SendParams, SendStatus, WaitParams, parse_snowflake,
+};
+use std::{ffi::OsString, io::Read, process::ExitCode, time::Duration};
+
+const EXIT_OK: u8 = 0;
+const EXIT_OTHER: u8 = 1;
+const EXIT_USAGE: u8 = 2;
+const EXIT_UNREACHABLE: u8 = 3;
+const EXIT_DENIED: u8 = 4;
+const EXIT_NO_RETRY: u8 = 5;
+
+const HELP: &str = "\
+serein-ctl - Control a running Serein desktop client over local IPC
+
+USAGE:
+    serein-ctl [--socket <path>] <COMMAND>
+
+COMMANDS:
+    status
+    channels [--query <text>] [--type all|dm|guild] [--limit <1..250>]
+    inbox [--limit <1..50>]
+    messages <channel_id> [--limit <1..50>] [--after <id>] [--before <id>]
+    wait [--channel <id>]... [--after <id>] [--mentions-only] [--timeout <secs>]
+    send <channel_id> (--text <text> | --stdin) [--reply-to <id>] [--timeout <secs>]
+
+OPTIONS:
+    --socket <path>   Override SEREIN_SOCKET endpoint path
+    -h, --help        Print help
+    -V, --version     Print version
+
+EXIT CODES:
+    0  Success (including wait timed_out: true and send status: sent)
+    1  Other error
+    2  Invalid arguments
+    3  Serein unreachable or local control disabled
+    4  Denied, rejected by user, or confirmation timed out
+    5  Non-retryable send outcome (needs_verification, throttled, unknown)
+";
+
+#[derive(Debug, PartialEq, Eq)]
+enum Parsed {
+	Help,
+	Version,
+	Run {
+		socket: Option<OsString>,
+		request: Request,
+		client_timeout: Duration,
+	},
+}
+
+fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
+	let mut iter = args.into_iter().peekable();
+	let mut socket: Option<OsString> = None;
+
+	while let Some(arg) = iter.peek() {
+		match arg.as_str() {
+			"-h" | "--help" => return Ok(Parsed::Help),
+			"-V" | "--version" => return Ok(Parsed::Version),
+			"--socket" => {
+				iter.next();
+				let value = iter
+					.next()
+					.ok_or_else(|| "Missing value for --socket".to_owned())?;
+				if value.is_empty() {
+					return Err("--socket must not be empty".to_owned());
+				}
+				socket = Some(OsString::from(value));
+			}
+			_ => break,
+		}
+	}
+
+	let Some(cmd) = iter.next() else {
+		return Err("Missing command (try --help)".to_owned());
+	};
+
+	let (method, client_timeout) = match cmd.as_str() {
+		"status" => {
+			if let Some(extra) = iter.next() {
+				return Err(format!("Unexpected argument for status: {extra}"));
+			}
+			(Method::Status, Duration::from_secs(10))
+		}
+		"channels" => {
+			let mut query = None;
+			let mut kind = None;
+			let mut limit = None;
+			while let Some(flag) = iter.next() {
+				match flag.as_str() {
+					"--query" => {
+						query = Some(
+							iter.next()
+								.ok_or_else(|| "Missing value for --query".to_owned())?,
+						);
+					}
+					"--type" => {
+						let raw = iter
+							.next()
+							.ok_or_else(|| "Missing value for --type".to_owned())?;
+						kind = Some(match raw.as_str() {
+							"all" => ChannelFilter::All,
+							"dm" => ChannelFilter::Dm,
+							"guild" => ChannelFilter::Guild,
+							_ => {
+								return Err(
+									"Invalid --type (expected all, dm, or guild)".to_owned()
+								);
+							}
+						});
+					}
+					"--limit" => {
+						let value = parse_u16_flag("--limit", iter.next(), 1, MAX_CHANNELS_LIMIT)?;
+						limit = Some(value);
+					}
+					"-h" | "--help" => return Ok(Parsed::Help),
+					other => return Err(format!("Unknown argument for channels: {other}")),
+				}
+			}
+			(
+				Method::Channels(ChannelsParams { query, kind, limit }),
+				Duration::from_secs(10),
+			)
+		}
+		"inbox" => {
+			let mut limit = None;
+			while let Some(flag) = iter.next() {
+				match flag.as_str() {
+					"--limit" => {
+						limit = Some(parse_u16_flag("--limit", iter.next(), 1, MAX_INBOX_LIMIT)?);
+					}
+					"-h" | "--help" => return Ok(Parsed::Help),
+					other => return Err(format!("Unknown argument for inbox: {other}")),
+				}
+			}
+			(
+				Method::Inbox(InboxParams { limit }),
+				Duration::from_secs(10),
+			)
+		}
+		"messages" => {
+			let channel = iter
+				.next()
+				.ok_or_else(|| "Missing <channel_id> for messages".to_owned())?;
+			if channel == "-h" || channel == "--help" {
+				return Ok(Parsed::Help);
+			}
+			if parse_snowflake(&channel).is_none() {
+				return Err("Invalid <channel_id> snowflake".to_owned());
+			}
+			let mut after = None;
+			let mut before = None;
+			let mut limit = None;
+			while let Some(flag) = iter.next() {
+				match flag.as_str() {
+					"--after" => {
+						let id = iter
+							.next()
+							.ok_or_else(|| "Missing value for --after".to_owned())?;
+						if parse_snowflake(&id).is_none() {
+							return Err("Invalid --after snowflake".to_owned());
+						}
+						after = Some(id);
+					}
+					"--before" => {
+						let id = iter
+							.next()
+							.ok_or_else(|| "Missing value for --before".to_owned())?;
+						if parse_snowflake(&id).is_none() {
+							return Err("Invalid --before snowflake".to_owned());
+						}
+						before = Some(id);
+					}
+					"--limit" => {
+						let value = parse_u16_flag(
+							"--limit",
+							iter.next(),
+							1,
+							u16::from(MAX_MESSAGES_LIMIT),
+						)?;
+						limit = Some(value as u8);
+					}
+					"-h" | "--help" => return Ok(Parsed::Help),
+					other => return Err(format!("Unknown argument for messages: {other}")),
+				}
+			}
+			if after.is_some() && before.is_some() {
+				return Err("Specify either --after or --before, not both".to_owned());
+			}
+			(
+				Method::Messages(MessagesParams {
+					channel,
+					after,
+					before,
+					limit,
+				}),
+				Duration::from_secs(30),
+			)
+		}
+		"wait" => {
+			let mut channels = Vec::new();
+			let mut after = None;
+			let mut mentions_only = false;
+			let mut timeout_ms = DEFAULT_WAIT_TIMEOUT_MS;
+			while let Some(flag) = iter.next() {
+				match flag.as_str() {
+					"--channel" => {
+						let id = iter
+							.next()
+							.ok_or_else(|| "Missing value for --channel".to_owned())?;
+						if parse_snowflake(&id).is_none() {
+							return Err("Invalid --channel snowflake".to_owned());
+						}
+						if channels.len() >= MAX_WAIT_CHANNELS {
+							return Err("Too many --channel arguments (max 64)".to_owned());
+						}
+						channels.push(id);
+					}
+					"--after" => {
+						let id = iter
+							.next()
+							.ok_or_else(|| "Missing value for --after".to_owned())?;
+						if parse_snowflake(&id).is_none() {
+							return Err("Invalid --after snowflake".to_owned());
+						}
+						after = Some(id);
+					}
+					"--mentions-only" => mentions_only = true,
+					"--timeout" => {
+						let secs = parse_u64_flag("--timeout", iter.next(), 1, 300)?;
+						timeout_ms = (secs * 1000).clamp(MIN_WAIT_TIMEOUT_MS, MAX_WAIT_TIMEOUT_MS);
+					}
+					"-h" | "--help" => return Ok(Parsed::Help),
+					other => return Err(format!("Unknown argument for wait: {other}")),
+				}
+			}
+			let client_timeout =
+				Duration::from_millis(timeout_ms).saturating_add(Duration::from_secs(10));
+			(
+				Method::Wait(WaitParams {
+					channels,
+					after,
+					mentions_only,
+					timeout_ms: Some(timeout_ms),
+				}),
+				client_timeout,
+			)
+		}
+		"send" => {
+			let channel = iter
+				.next()
+				.ok_or_else(|| "Missing <channel_id> for send".to_owned())?;
+			if channel == "-h" || channel == "--help" {
+				return Ok(Parsed::Help);
+			}
+			if parse_snowflake(&channel).is_none() {
+				return Err("Invalid <channel_id> snowflake".to_owned());
+			}
+			let mut text: Option<String> = None;
+			let mut use_stdin = false;
+			let mut reply_to = None;
+			let mut timeout_ms = DEFAULT_SEND_TIMEOUT_MS;
+			while let Some(flag) = iter.next() {
+				match flag.as_str() {
+					"--text" => {
+						if use_stdin || text.is_some() {
+							return Err("Specify exactly one of --text or --stdin".to_owned());
+						}
+						text = Some(
+							iter.next()
+								.ok_or_else(|| "Missing value for --text".to_owned())?,
+						);
+					}
+					"--stdin" => {
+						if use_stdin || text.is_some() {
+							return Err("Specify exactly one of --text or --stdin".to_owned());
+						}
+						use_stdin = true;
+					}
+					"--reply-to" => {
+						let id = iter
+							.next()
+							.ok_or_else(|| "Missing value for --reply-to".to_owned())?;
+						if parse_snowflake(&id).is_none() {
+							return Err("Invalid --reply-to snowflake".to_owned());
+						}
+						reply_to = Some(id);
+					}
+					"--timeout" => {
+						let secs = parse_u64_flag("--timeout", iter.next(), 1, 300)?;
+						timeout_ms = (secs * 1000).clamp(MIN_SEND_TIMEOUT_MS, MAX_SEND_TIMEOUT_MS);
+					}
+					"-h" | "--help" => return Ok(Parsed::Help),
+					other => return Err(format!("Unknown argument for send: {other}")),
+				}
+			}
+			let text = if use_stdin {
+				let mut buf = Vec::new();
+				std::io::stdin()
+					.take((MAX_SEND_TEXT_BYTES + 1) as u64)
+					.read_to_end(&mut buf)
+					.map_err(|error| format!("Failed reading stdin: {error}"))?;
+				if buf.len() > MAX_SEND_TEXT_BYTES {
+					return Err("Message text exceeds byte limit".to_owned());
+				}
+				String::from_utf8(buf)
+					.map_err(|_| "Message stdin must be valid UTF-8".to_owned())?
+			} else {
+				text.ok_or_else(|| "Specify --text <text> or --stdin for send".to_owned())?
+			};
+			let client_timeout =
+				Duration::from_millis(timeout_ms).saturating_add(Duration::from_secs(40));
+			(
+				Method::Send(SendParams {
+					channel,
+					text,
+					reply_to,
+					timeout_ms: Some(timeout_ms),
+				}),
+				client_timeout,
+			)
+		}
+		other => return Err(format!("Unknown command: {other} (try --help)")),
+	};
+
+	let request = Request::new(method);
+	if let Err((_, message)) = request.validate() {
+		return Err(message.to_owned());
+	}
+
+	Ok(Parsed::Run {
+		socket,
+		request,
+		client_timeout,
+	})
+}
+
+fn parse_u16_flag(flag: &str, value: Option<String>, min: u16, max: u16) -> Result<u16, String> {
+	let raw = value.ok_or_else(|| format!("Missing value for {flag}"))?;
+	let parsed = raw
+		.parse::<u16>()
+		.map_err(|_| format!("Invalid integer for {flag}: {raw}"))?;
+	if !(min..=max).contains(&parsed) {
+		return Err(format!("{flag} must be between {min} and {max}"));
+	}
+	Ok(parsed)
+}
+
+fn parse_u64_flag(flag: &str, value: Option<String>, min: u64, max: u64) -> Result<u64, String> {
+	let raw = value.ok_or_else(|| format!("Missing value for {flag}"))?;
+	let parsed = raw
+		.parse::<u64>()
+		.map_err(|_| format!("Invalid integer for {flag}: {raw}"))?;
+	if !(min..=max).contains(&parsed) {
+		return Err(format!("{flag} must be between {min} and {max}"));
+	}
+	Ok(parsed)
+}
+
+fn exit_code_for_response(response: &Response) -> u8 {
+	if response.ok {
+		if let Some(ResponseData::Send(result)) = &response.result {
+			return match result.status {
+				SendStatus::Sent => EXIT_OK,
+				SendStatus::RejectedByUser | SendStatus::ConfirmationTimedOut => EXIT_DENIED,
+				SendStatus::Throttled | SendStatus::NeedsVerification | SendStatus::Unknown => {
+					EXIT_NO_RETRY
+				}
+				SendStatus::Failed => EXIT_OTHER,
+			};
+		}
+		return EXIT_OK;
+	}
+	match response.error.as_ref().map(|e| e.code) {
+		Some(ErrorCode::Disabled | ErrorCode::NotConnected | ErrorCode::NotAuthenticated) => {
+			EXIT_UNREACHABLE
+		}
+		Some(ErrorCode::NotAllowed | ErrorCode::Forbidden) => EXIT_DENIED,
+		Some(ErrorCode::InvalidRequest | ErrorCode::UnsupportedVersion) => EXIT_USAGE,
+		_ => EXIT_OTHER,
+	}
+}
+
+fn print_error(code: &str, message: &str) {
+	let payload = serde_json::json!({
+		"ok": false,
+		"error": {
+			"code": code,
+			"message": message,
+		}
+	});
+	println!("{payload}");
+}
+
+fn resolve_cli_endpoint(socket: Option<OsString>) -> Result<Endpoint, std::io::Error> {
+	let configured = socket.or_else(|| std::env::var_os("SEREIN_SOCKET"));
+	agent_ipc::resolve_endpoint(configured, cfg!(feature = "development-data"))
+}
+
+fn main() -> ExitCode {
+	let parsed = match parse_args(std::env::args().skip(1).collect()) {
+		Ok(parsed) => parsed,
+		Err(message) => {
+			print_error("invalid_args", &message);
+			return ExitCode::from(EXIT_USAGE);
+		}
+	};
+	let (socket, request, client_timeout) = match parsed {
+		Parsed::Help => {
+			print!("{HELP}");
+			return ExitCode::from(EXIT_OK);
+		}
+		Parsed::Version => {
+			println!("serein-ctl {}", env!("CARGO_PKG_VERSION"));
+			return ExitCode::from(EXIT_OK);
+		}
+		Parsed::Run {
+			socket,
+			request,
+			client_timeout,
+		} => (socket, request, client_timeout),
+	};
+
+	let endpoint = match resolve_cli_endpoint(socket) {
+		Ok(endpoint) => endpoint,
+		Err(error) => {
+			print_error("invalid_socket", &error.to_string());
+			return ExitCode::from(EXIT_USAGE);
+		}
+	};
+
+	let runtime = match tokio::runtime::Builder::new_current_thread()
+		.enable_all()
+		.build()
+	{
+		Ok(rt) => rt,
+		Err(error) => {
+			print_error("internal", &error.to_string());
+			return ExitCode::from(EXIT_OTHER);
+		}
+	};
+
+	match runtime.block_on(agent_ipc::call(&endpoint, &request, client_timeout)) {
+		Ok(response) => {
+			let code = exit_code_for_response(&response);
+			if let Ok(line) = serde_json::to_string(&response) {
+				println!("{line}");
+			}
+			ExitCode::from(code)
+		}
+		Err(agent_ipc::ClientError::Connect(error)) => {
+			print_error(
+				"unreachable",
+				&format!(
+					"Could not connect to Serein at {}: {error}",
+					endpoint.display()
+				),
+			);
+			ExitCode::from(EXIT_UNREACHABLE)
+		}
+		Err(agent_ipc::ClientError::Timeout) => {
+			let message = if matches!(request.method, Method::Send(_)) {
+				"Timed out waiting for Serein; do not retry blindly because the message may have been sent"
+			} else {
+				"Timed out waiting for Serein response"
+			};
+			let code = if matches!(request.method, Method::Send(_)) {
+				EXIT_NO_RETRY
+			} else {
+				EXIT_OTHER
+			};
+			print_error("timeout", message);
+			ExitCode::from(code)
+		}
+		Err(error) => {
+			print_error("ipc_error", &error.to_string());
+			ExitCode::from(EXIT_OTHER)
+		}
+	}
+}
+
+#[cfg(test)]
+mod tests {
+	use super::*;
+
+	fn args(items: &[&str]) -> Vec<String> {
+		items.iter().map(|s| (*s).to_owned()).collect()
+	}
+
+	#[test]
+	fn parses_commands_and_rejects_invalid_combinations() {
+		assert!(parse_args(args(&["messages", "10", "--after", "1", "--before", "2"])).is_err());
+		assert!(parse_args(args(&["wait", "--timeout", "0"])).is_err());
+		assert!(parse_args(args(&["wait", "--timeout", "301"])).is_err());
+		assert!(parse_args(args(&["send", "10", "--text", "hi", "--stdin"])).is_err());
+		assert!(parse_args(args(&["send", "10"])).is_err());
+
+		let Parsed::Run {
+			socket, request, ..
+		} = parse_args(args(&[
+			"--socket",
+			"/tmp/test.sock",
+			"wait",
+			"--channel",
+			"10",
+			"--channel",
+			"20",
+			"--after",
+			"99",
+			"--mentions-only",
+			"--timeout",
+			"15",
+		]))
+		.unwrap()
+		else {
+			panic!("expected run");
+		};
+		assert_eq!(socket, Some(OsString::from("/tmp/test.sock")));
+		assert_eq!(
+			request.method,
+			Method::Wait(WaitParams {
+				channels: vec!["10".into(), "20".into()],
+				after: Some("99".into()),
+				mentions_only: true,
+				timeout_ms: Some(15_000),
+			})
+		);
+
+		let Parsed::Run { request, .. } =
+			parse_args(args(&["send", "10", "--text", "hello", "--reply-to", "55"])).unwrap()
+		else {
+			panic!("expected send");
+		};
+		assert_eq!(
+			request.method,
+			Method::Send(SendParams {
+				channel: "10".into(),
+				text: "hello".into(),
+				reply_to: Some("55".into()),
+				timeout_ms: Some(DEFAULT_SEND_TIMEOUT_MS),
+			})
+		);
+	}
+}

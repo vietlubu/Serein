@@ -7453,3 +7453,25 @@ export-saved-truncated =
         [one] Exported { $count } message to { $name } (truncated at safety limit).
        *[other] Exported { $count } messages to { $name } (truncated at safety limit).
     }
+
+agent-control-group = Local agent control
+agent-control-enable-label = Enable local control socket (CLI)
+agent-control-enable-description = Allow local tools running as your user (such as serein-ctl) to inspect allowed conversations and request messages.
+agent-control-privacy-notice = Allowed conversations can be read by local tools and forwarded to external AI providers. Sending a message always requires your confirmation in Serein.
+agent-control-socket-label = Control endpoint
+agent-control-copy-socket = Copy
+agent-control-status-off = Off
+agent-control-status-listening = Listening
+agent-control-allowed-heading = Allowed conversations ({ $count }/{ $limit })
+agent-control-allowed-empty = No matching accessible conversations.
+agent-control-allowed-filter = Filter conversations by name or ID…
+agent-control-allowed-clear = Clear all
+agent-control-sign-in-hint = Sign in to choose which conversations local tools may access.
+agent-control-confirm-heading = Confirm message from local tool
+agent-control-confirm-subtitle = A local CLI or AI agent requested sending this message through your account.
+agent-control-confirm-warning = Review the destination and full text carefully before sending. Do not confirm unexpected requests.
+agent-control-confirm-destination = Destination
+agent-control-confirm-reply = Replying to message { $id }
+agent-control-confirm-send = Send message
+agent-control-confirm-cancel = Cancel
+agent-control-confirm-unavailable = Sending to this conversation is currently unavailable.

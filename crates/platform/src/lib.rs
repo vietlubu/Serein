@@ -12,6 +12,7 @@ pub mod gsync;
 pub mod heic;
 pub mod hotkeys;
 pub mod idle;
+pub mod local_control;
 mod login_keyring;
 #[cfg(target_os = "linux")]
 pub mod mapped_file;

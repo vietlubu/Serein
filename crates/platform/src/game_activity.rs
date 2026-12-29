@@ -6,7 +6,7 @@
 pub use native::{Listener, Stream};
 
 #[cfg(windows)]
-mod native {
+pub(crate) mod native {
 	use std::{
 		io,
 		pin::Pin,
@@ -18,6 +18,12 @@ mod native {
 	};
 
 	pub struct Stream(NamedPipeServer);
+
+	impl Stream {
+		pub(crate) async fn connect(&mut self) -> io::Result<()> {
+			self.0.connect().await
+		}
+	}
 
 	impl Drop for Stream {
 		fn drop(&mut self) {
@@ -92,7 +98,7 @@ mod native {
 	}
 
 	#[allow(unsafe_code)]
-	fn current_user_dacl() -> io::Result<Vec<u16>> {
+	pub(crate) fn current_user_dacl() -> io::Result<Vec<u16>> {
 		use windows::{
 			Win32::{
 				Foundation::{CloseHandle, HANDLE, HLOCAL, LocalFree},
@@ -141,7 +147,7 @@ mod native {
 	}
 
 	#[allow(unsafe_code)]
-	fn create_pipe(name: &str, dacl: &[u16], first: bool) -> io::Result<Stream> {
+	pub(crate) fn create_pipe(name: &str, dacl: &[u16], first: bool) -> io::Result<Stream> {
 		use windows::{
 			Win32::{
 				Foundation::{HLOCAL, LocalFree},
@@ -269,7 +275,7 @@ mod native {
 }
 
 #[cfg(unix)]
-mod native {
+pub(crate) mod native {
 	use std::{
 		fs, io,
 		os::unix::{
@@ -377,7 +383,7 @@ mod native {
 
 	/// Remove this user's socket left by a killed or crashed client, as arRPC does. Flatpak keeps
 	/// its private runtime directory across app restarts, so leftovers otherwise fill every slot.
-	fn remove_stale(path: &Path, uid: u32) -> bool {
+	pub(crate) fn remove_stale(path: &Path, uid: u32) -> bool {
 		let Ok(metadata) = fs::symlink_metadata(path) else {
 			return false;
 		};
@@ -391,7 +397,7 @@ mod native {
 	}
 
 	#[allow(unsafe_code)]
-	fn effective_uid() -> u32 {
+	pub(crate) fn effective_uid() -> u32 {
 		unsafe extern "C" {
 			fn geteuid() -> u32;
 		}

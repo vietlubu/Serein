@@ -1,6 +1,11 @@
 //! Account-isolated bounded SQLite cache. This is not Discord's authoritative state.
 mod account_presence;
+mod agent_control;
 mod channel_preferences;
+
+fn is_false(value: &bool) -> bool {
+	!*value
+}
 use model::{Id, Message, ReadingPreferences, User};
 use rusqlite::{Connection, OptionalExtension, params};
 use std::{
@@ -220,6 +225,9 @@ pub struct AppPreferences {
 	/// Dragged width of the column beside a conversation, for a thread or post and for a voice
 	/// channel's chat; 0 fits it to the window.
 	pub split_chat_widths: [u16; 2],
+	/// Opt-in local IPC listener for external CLI tools. Off by default.
+	#[serde(default, skip_serializing_if = "is_false")]
+	pub agent_control_enabled: bool,
 }
 impl Default for AppPreferences {
 	fn default() -> Self {
@@ -288,6 +296,7 @@ impl Default for AppPreferences {
 			reduce_motion: model::ReduceMotion::System,
 			dm_call_heights: [0; 2],
 			split_chat_widths: [0; 2],
+			agent_control_enabled: false,
 		}
 	}
 }
@@ -726,6 +735,10 @@ impl LocalStore {
             CREATE TABLE IF NOT EXISTS channel_preferences(
                 account TEXT PRIMARY KEY NOT NULL,
                 value TEXT NOT NULL CHECK(typeof(value)='text' AND length(CAST(value AS BLOB))<=8192)
+            );
+            CREATE TABLE IF NOT EXISTS agent_control_preferences(
+                account TEXT PRIMARY KEY NOT NULL,
+                value TEXT NOT NULL CHECK(typeof(value)='text' AND length(CAST(value AS BLOB))<=4096)
             );
             CREATE TABLE IF NOT EXISTS account_presence(
                 account TEXT PRIMARY KEY NOT NULL,
@@ -1986,6 +1999,7 @@ impl LocalStore {
 			"drafts",
 			"gif_favorites",
 			"channel_preferences",
+			"agent_control_preferences",
 			"account_presence",
 			"startup_snapshots",
 			"accounts",

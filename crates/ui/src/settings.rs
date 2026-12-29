@@ -273,7 +273,7 @@ impl Page {
 			}
 			Self::LanguageTime => "language time clock 12 hour 24 hour am pm format locale",
 			Self::AiProviders => {
-				"ai provider openai omp model endpoint api key translate translation summary"
+				"ai provider openai omp model endpoint api key translate translation summary agent cli ipc serein-ctl"
 			}
 			Self::Storage => "data privacy local storage clear cache drafts credentials",
 			Self::Updates => {
@@ -936,7 +936,7 @@ impl MessagingUi {
 				&[Page::Updates]
 			}
 			Page::AiProviders => {
-				self.ai_provider_settings(ui);
+				self.ai_provider_settings(ui, state);
 				&[]
 			}
 			Page::LanguageTime => {
@@ -1500,7 +1500,7 @@ impl MessagingUi {
 		}
 	}
 
-	fn ai_provider_settings(&mut self, ui: &mut egui::Ui) {
+	fn ai_provider_settings(&mut self, ui: &mut egui::Ui, state: &State) {
 		use model::ai::Provider;
 		use model::translation::{LANGUAGES, TranslationEngine, language as target};
 		let language = self.language;
@@ -1662,6 +1662,17 @@ impl MessagingUi {
 				design::hint(ui, "ai-models-loaded");
 			}
 		});
+		crate::agent_control::show_settings(
+			ui,
+			state,
+			language,
+			&mut self.agent_control_enabled,
+			&self.agent_control_socket,
+			&self.agent_control_status,
+			&mut self.agent_control_preferences,
+			&mut self.agent_control_preferences_changed,
+			&mut self.agent_control_filter,
+		);
 	}
 
 	pub fn take_ai_model_request(&mut self) -> Option<String> {
@@ -3238,7 +3249,7 @@ mod ai_tests {
 					events,
 					..Default::default()
 				},
-				|ui| view.ai_provider_settings(ui),
+				|ui| view.ai_provider_settings(ui, &State::default()),
 			)
 		};
 		let click = |view: &mut MessagingUi, label: &str| {

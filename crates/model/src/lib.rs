@@ -1,6 +1,8 @@
 //! UI-neutral session entities. No filesystem or network dependencies.
 pub mod account;
+pub mod agent_control;
 pub mod application_commands;
+pub use agent_control::AgentControlPreferences;
 mod image_sharing;
 pub mod polls;
 pub mod public_upload;
