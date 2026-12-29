@@ -142,7 +142,12 @@ fn candidates(state: &State, query: &str) -> Vec<Candidate> {
 	let mut found: Vec<_> = state
 		.channels
 		.iter()
-		.filter(|c| (c.supports_text() || c.is_guild_voice()) && state.can_view(c.id) && matches(c))
+		.filter(|c| {
+			(c.supports_text() || c.is_guild_voice())
+				&& state.can_view(c.id)
+				&& !state.is_unjoined_private_thread(c)
+				&& matches(c)
+		})
 		.collect();
 	// Current conversation first, then the most recently active ones.
 	recent_first(&mut found, RESULTS, |c| {

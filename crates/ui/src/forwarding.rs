@@ -22,6 +22,9 @@ fn destinations(state: &State, query: &str) -> Vec<Id> {
 		.channels
 		.iter()
 		.filter_map(|channel| {
+			if state.is_unjoined_private_thread(channel) {
+				return None;
+			}
 			let rank = if words.is_empty()
 				|| switcher::channel_matches(state, channel, &words, &mut label, &mut matched)
 			{
@@ -631,17 +634,28 @@ mod tests {
 	#[test]
 	fn forward_search_finds_channel_and_thread_from_the_same_abbreviation() {
 		let mut state = test_support::demo_state();
-		state.thread_info.insert(
-			Id(28),
-			model::threads::Info {
-				member: Some(model::threads::Member {
-					joined: 1,
-					muted: false,
-					mute_end: None,
-				}),
-				..Default::default()
-			},
-		);
+		let mut unjoined_private = state.channel(Id(28)).unwrap().clone();
+		unjoined_private.id = Id(89);
+		unjoined_private.kind = 12;
+		unjoined_private.name = "B2B - Unjoined Private".into();
+		let mut joined_private = unjoined_private.clone();
+		joined_private.id = Id(90);
+		joined_private.name = "B2B - Joined Private".into();
+		state.channels.extend([unjoined_private, joined_private]);
+		state.invalidate_navigation();
+		for id in [Id(28), Id(90)] {
+			state.thread_info.insert(
+				id,
+				model::threads::Info {
+					member: Some(model::threads::Member {
+						joined: 1,
+						muted: false,
+						mute_end: None,
+					}),
+					..Default::default()
+				},
+			);
+		}
 		for channel in &mut state.channels {
 			channel.name = match channel.id {
 				Id(20) => "oneplat-b2b-notification".into(),
@@ -650,7 +664,8 @@ mod tests {
 				_ => continue,
 			};
 		}
-		assert_eq!(destinations(&state, "b2b-in"), vec![Id(28), Id(20)]);
+		let matches = destinations(&state, "b2b-in");
+		assert_eq!(matches, vec![Id(28), Id(90), Id(20)]);
 		assert_eq!(destinations(&state, "b2b-notification"), vec![Id(20)]);
 	}
 

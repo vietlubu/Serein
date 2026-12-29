@@ -211,7 +211,7 @@ impl State {
 	/// Active (non-archived) threads known to the session under `parent`, newest activity first.
 	/// Only the gateway-synced thread list is used; nothing is fetched.
 	pub fn active_threads(&self, parent: Id) -> Vec<&Channel> {
-		self.sorted_threads(|c| c.parent_id == Some(parent))
+		self.sorted_threads(|c| c.parent_id == Some(parent) && self.can_view(c.id))
 	}
 
 	/// Every active thread and forum post of a server the reader may view, as
@@ -225,7 +225,10 @@ impl State {
 			.channels
 			.iter()
 			.filter(|c| {
-				matches!(c.kind, 10..=12) && Some(c.id) != self.archived_thread && wanted(c)
+				matches!(c.kind, 10..=12)
+					&& Some(c.id) != self.archived_thread
+					&& !self.is_unjoined_private_thread(c)
+					&& wanted(c)
 			})
 			.collect();
 		threads.sort_by_key(|c| std::cmp::Reverse((c.last_message.unwrap_or(c.id), c.id)));
@@ -830,7 +833,14 @@ mod tests {
 				channel(31, Some(Id(10)), 11),
 				channel(32, Some(Id(20)), 11), // different parent: excluded
 				channel(33, Some(Id(10)), 0),  // not a thread kind: excluded
+				channel(34, Some(Id(10)), 12), // unjoined private thread: excluded
+				channel(35, Some(Id(10)), 12), // joined private thread: included
 			]);
+			state.thread_info.entry(Id(35)).or_default().member = Some(model::threads::Member {
+				joined: 1,
+				muted: false,
+				mute_end: None,
+			});
 			state
 				.channels
 				.iter_mut()
@@ -843,13 +853,31 @@ mod tests {
 				.find(|c| c.id == Id(31))
 				.unwrap()
 				.last_message = Some(Id(2000));
+			state
+				.channels
+				.iter_mut()
+				.find(|c| c.id == Id(34))
+				.unwrap()
+				.last_message = Some(Id(3000));
+			state
+				.channels
+				.iter_mut()
+				.find(|c| c.id == Id(35))
+				.unwrap()
+				.last_message = Some(Id(500));
 			state.archived_thread = Some(Id(31));
 			let active: Vec<Id> = state.active_threads(Id(10)).iter().map(|c| c.id).collect();
 			assert_eq!(
 				active,
-				vec![Id(30)],
-				"Newest activity first, current archived-thread transient and other parents excluded"
+				vec![Id(30), Id(35)],
+				"Newest activity first, current archived-thread transient, other parents and unjoined private threads excluded"
 			);
+			let guild_active: Vec<Id> = state
+				.guild_active_threads(Id(1))
+				.iter()
+				.map(|c| c.id)
+				.collect();
+			assert_eq!(guild_active, vec![Id(30), Id(35), Id(32)]);
 		}
 	}
 
