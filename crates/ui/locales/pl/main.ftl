@@ -7417,3 +7417,25 @@ export-saved-truncated =
         [many] Wyeksportowano { $count } wiadomości do { $name } (ucięto na limicie bezpieczeństwa).
        *[other] Wyeksportowano { $count } wiadomości do { $name } (ucięto na limicie bezpieczeństwa).
     }
+
+agent-control-group = Lokalne sterowanie agentami
+agent-control-enable-label = Włącz lokalne gniazdo sterowania (CLI)
+agent-control-enable-description = Pozwala lokalnym narzędziom uruchomionym jako Twój użytkownik (np. serein-ctl) czytać dozwolone rozmowy i prosić o wysłanie wiadomości.
+agent-control-privacy-notice = Dozwolone rozmowy mogą być odczytywane przez lokalne narzędzia i przesyłane do zewnętrznych dostawców AI. Wysłanie wiadomości zawsze wymaga potwierdzenia w Serein.
+agent-control-socket-label = Punkt końcowy sterowania
+agent-control-copy-socket = Kopiuj
+agent-control-status-off = Wyłączone
+agent-control-status-listening = Nasłuchiwanie
+agent-control-allowed-heading = Dozwolone rozmowy ({ $count }/{ $limit })
+agent-control-allowed-empty = Brak pasujących dostępnych rozmów.
+agent-control-allowed-filter = Filtruj rozmowy po nazwie lub ID…
+agent-control-allowed-clear = Wyczyść wszystko
+agent-control-sign-in-hint = Zaloguj się, aby wybrać rozmowy dostępne dla lokalnych narzędzi.
+agent-control-confirm-heading = Potwierdź wiadomość z lokalnego narzędzia
+agent-control-confirm-subtitle = Lokalne CLI lub agent AI poprosił o wysłanie tej wiadomości z Twojego konta.
+agent-control-confirm-warning = Przed wysłaniem dokładnie sprawdź miejsce docelowe i pełną treść. Nie potwierdzaj nieoczekiwanych żądań.
+agent-control-confirm-destination = Cel
+agent-control-confirm-reply = Odpowiedź na wiadomość { $id }
+agent-control-confirm-send = Wyślij wiadomość
+agent-control-confirm-cancel = Anuluj
+agent-control-confirm-unavailable = Wysyłanie do tej rozmowy jest obecnie niedostępne.

@@ -1502,6 +1502,34 @@ impl DiscordApi {
 			truncated,
 		})
 	}
+	/// Bounded channel message read for local agent control. Runs under `SPECULATIVE` so
+	/// foreground UI requests retain `FOREGROUND_PERMITS`. Returns raw Discord order.
+	pub async fn fetch_channel_messages(
+		&self,
+		channel: Id,
+		before: Option<Id>,
+		after: Option<Id>,
+		limit: u8,
+	) -> Result<Vec<model::Message>, Failure> {
+		if channel.0 == 0 || (before.is_some() && after.is_some()) || limit == 0 || limit > 50 {
+			return Err(Failure::Protocol);
+		}
+		let mut path = format!("/channels/{channel}/messages?limit={limit}");
+		if let Some(before) = before {
+			path.push_str(&format!("&before={before}"));
+		}
+		if let Some(after) = after {
+			path.push_str(&format!("&after={after}"));
+		}
+		let bytes = SPECULATIVE
+			.scope((), self.request(Method::GET, &path, None))
+			.await?;
+		let messages = decode::<Vec<MessageDto>>(&bytes).map_err(|_| Failure::Protocol)?;
+		if messages.len() > usize::from(limit) {
+			return Err(Failure::Capacity);
+		}
+		Ok(messages.into_iter().map(MessageDto::into_model).collect())
+	}
 	/// One bounded 50-message history page, before or after a cursor or at the latest message.
 	async fn history(
 		&self,
@@ -5473,6 +5501,55 @@ mod tests {
 			.unwrap();
 		assert!(truncated_page.truncated);
 		assert!(!truncated_page.messages.is_empty() && truncated_page.messages.len() < 100);
+	}
+
+	#[tokio::test]
+	async fn fetch_channel_messages_uses_after_and_spare_permits() {
+		let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+		let mut api = DiscordApi::new(Arc::new(
+			SessionSecret::from_owner_input("SYNTHETIC_AGENT_READ_TOKEN".into()).unwrap(),
+		))
+		.unwrap();
+		api.base = format!("http://{}", listener.local_addr().unwrap());
+
+		assert_eq!(
+			api.fetch_channel_messages(Id(5), Some(Id(1)), Some(Id(2)), 10)
+				.await
+				.err(),
+			Some(Failure::Protocol)
+		);
+		assert_eq!(
+			api.fetch_channel_messages(Id(5), None, None, 0).await.err(),
+			Some(Failure::Protocol)
+		);
+		assert_eq!(
+			api.fetch_channel_messages(Id(5), None, None, 51)
+				.await
+				.err(),
+			Some(Failure::Protocol)
+		);
+
+		let body = r#"[{"id":"102","channel_id":"5","author":{"id":"9","username":"Synthetic"},"content":"hi"}]"#;
+		let server = tokio::spawn(async move {
+			serve(&listener, "/channels/5/messages?limit=20&after=100", body).await;
+		});
+		let messages = api
+			.fetch_channel_messages(Id(5), None, Some(Id(100)), 20)
+			.await
+			.unwrap();
+		server.await.unwrap();
+		assert_eq!(messages.len(), 1);
+		assert_eq!(messages[0].id, Id(102));
+
+		// Holding two foreground permits leaves only FOREGROUND_PERMITS free; spare read must reject.
+		let _p1 = api.requests.acquire().await.unwrap();
+		let _p2 = api.requests.acquire().await.unwrap();
+		assert_eq!(
+			api.fetch_channel_messages(Id(5), None, None, 10)
+				.await
+				.err(),
+			Some(Failure::Capacity)
+		);
 	}
 }
 

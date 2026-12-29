@@ -779,6 +779,17 @@ impl State {
 		}
 		None
 	}
+	pub fn latest_notification_preview(&self, channel: Id) -> Option<&str> {
+		self.read_state
+			.activity
+			.notifications
+			.iter()
+			.rev()
+			.find(|notification| {
+				notification.channel == channel && !notification.preview.is_empty()
+			})
+			.map(|notification| notification.preview.as_str())
+	}
 	pub fn notification_preferences_known(&self) -> bool {
 		self.notification_preferences.dnd.is_some()
 			&& (self.notification_preferences.complete

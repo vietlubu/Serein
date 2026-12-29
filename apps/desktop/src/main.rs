@@ -37,6 +37,7 @@ mod gpu;
 mod gpu_video;
 mod group_icon;
 mod interaction_uploads;
+mod local_control;
 mod native_login;
 mod network;
 mod notification_runtime;
@@ -1256,6 +1257,7 @@ struct Desktop {
 	app_menu: Option<(platform::app_menu::AppMenu, ui::i18n::Language)>,
 	/// Show requests from later launches and macOS Dock reopens.
 	instance: platform::single_instance::Instance,
+	local_control: local_control::Controller,
 	/// `--demo-reply`: keeps two synthetic typists active on the selected fixture channel.
 	#[cfg(feature = "demo")]
 	demo_typing: bool,
@@ -1507,6 +1509,31 @@ fn queue_channel_preferences(
 	if accepted {
 		messaging.channel_preferences_status = "";
 	}
+	accepted
+}
+
+fn queue_agent_control_preferences(
+	cache: Option<&cache::Cache>,
+	messaging: &mut ui::MessagingUi,
+	generation: u64,
+	account: model::Id,
+) -> bool {
+	if !messaging.agent_control_preferences_reload
+		|| messaging.agent_control_preferences_load_pending
+	{
+		return false;
+	}
+	let Some(cache) = cache else {
+		messaging.agent_control_preferences_reload = false;
+		return false;
+	};
+	let accepted = cache.queue(
+		generation,
+		account,
+		cache::Operation::LoadAgentControlPreferences,
+	);
+	messaging.agent_control_preferences_reload = !accepted;
+	messaging.agent_control_preferences_load_pending = accepted;
 	accepted
 }
 
@@ -2211,6 +2238,11 @@ impl Desktop {
 		}
 		messaging.minimize_to_tray = tray_setting.enabled;
 		app_settings.apply(&mut messaging);
+		let local_control = local_control::Controller::new(agent_ipc::default_endpoint());
+		messaging.agent_control_socket = local_control.socket_label().to_owned();
+		if demo {
+			messaging.agent_control_enabled = false;
+		}
 		let mut legacy_proxy_pending = false;
 		if !demo {
 			// The removed API Proxy plugin's saved route becomes the native setting once. Only
@@ -3129,6 +3161,7 @@ impl Desktop {
 			#[cfg(target_os = "macos")]
 			app_menu,
 			instance: Default::default(),
+			local_control,
 			hotkeys,
 			ptt_release: None,
 			ptt_chords: (true, Vec::new()),
@@ -6056,6 +6089,7 @@ impl Desktop {
 					result: Ok(()),
 				},
 			};
+			self.local_control.observe_event(&self.state, &event);
 			self.state.apply(Envelope {
 				generation: self.state.generation,
 				event,
@@ -6472,6 +6506,33 @@ impl Desktop {
 						"Could not save channel preferences."
 					};
 				}
+				cache::Outcome::AgentControlPreferences(result) => {
+					self.messaging.agent_control_preferences_load_pending = false;
+					self.messaging.agent_control_preferences_reload = false;
+					match result {
+						Ok(preferences) => {
+							self.local_control.set_storage_error(None);
+							self.messaging
+								.restore_agent_control_preferences(preferences);
+						}
+						Err(error) => {
+							self.local_control.set_storage_error(Some(match error {
+								local_store::StoreError::Incompatible => {
+									"Saved local agent allowlist is damaged or incompatible with this build."
+								}
+								_ => "Could not read local agent allowlist from local storage.",
+							}));
+						}
+					}
+				}
+				cache::Outcome::AgentControlPreferencesSaved(result) => {
+					self.messaging.agent_control_preferences_save_pending = false;
+					self.local_control.set_storage_error(if result.is_ok() {
+						None
+					} else {
+						Some("Could not save local agent allowlist.")
+					});
+				}
 				cache::Outcome::GifFavorites(favorites) => {
 					self.state.restore_gif_favorites(favorites);
 				}
@@ -6797,6 +6858,7 @@ impl Desktop {
 				self.forget_cached_account();
 			}
 			read_changed |= ready || matches!(event.event, Event::ReadState(_));
+			self.local_control.observe_event(&self.state, &event.event);
 			self.state.apply(event);
 			if let Some(message) = takeover_notice {
 				self.messaging
@@ -6830,6 +6892,8 @@ impl Desktop {
 				if self.state.channel(channel).is_none() {
 					self.messaging.channel_preferences_changed |=
 						self.messaging.channel_preferences.forget(channel);
+					self.messaging.agent_control_preferences_changed |=
+						self.messaging.agent_control_preferences.forget(channel);
 				}
 			}
 			if let Some(error) = voice_failure
@@ -6861,6 +6925,11 @@ impl Desktop {
 					&& !self.messaging.channel_preferences_load_pending
 				{
 					self.messaging.channel_preferences_reload = true;
+				}
+				if !self.messaging.agent_control_preferences_loaded
+					&& !self.messaging.agent_control_preferences_load_pending
+				{
+					self.messaging.agent_control_preferences_reload = true;
 				}
 				if let Some(store) = &self.store {
 					// The active entry restores on launch; the per-account entry backs the switcher.
@@ -6989,6 +7058,8 @@ impl Desktop {
 			self.state.interrupt_gif_favorites();
 			self.state.interrupt_emoji_frecency();
 			self.connection = None;
+			self.local_control
+				.on_connection_stopped(&mut self.messaging);
 			self.pending_save = None;
 			self.pending_account_save = None;
 			self.voice.stop();
@@ -7651,6 +7722,17 @@ impl eframe::App for Desktop {
 		);
 		self.messaging.sync_reading_zoom(ctx);
 		self.poll(ctx);
+		let agent_commands = self.local_control.pump(
+			self.runtime.handle(),
+			ctx,
+			&mut self.state,
+			&mut self.messaging,
+			self.connection.as_ref(),
+			&mut self.tray_window,
+		);
+		for command in agent_commands {
+			self.command(command);
+		}
 		// Here too, not only in `ui`: a timed status must end while the window is minimized or
 		// hidden, when eframe runs only `logic`.
 		self.sync_own_presence(ctx);
@@ -9237,6 +9319,12 @@ impl eframe::App for Desktop {
 				self.state.generation,
 				user.id,
 			));
+			self.cache_pending += usize::from(queue_agent_control_preferences(
+				self.cache.as_ref(),
+				&mut self.messaging,
+				self.state.generation,
+				user.id,
+			));
 		}
 		if self.messaging.channel_preferences_changed
 			&& !self.messaging.channel_preferences_save_pending
@@ -9253,6 +9341,17 @@ impl eframe::App for Desktop {
 					} else {
 						"Could not save channel preferences."
 					};
+			}
+		}
+		if self.messaging.agent_control_preferences_changed
+			&& !self.messaging.agent_control_preferences_save_pending
+		{
+			self.messaging.agent_control_preferences_changed = false;
+			if !self.state.demo && !self.fixture_only {
+				self.messaging.agent_control_preferences_save_pending =
+					self.queue_cache(cache::Operation::SaveAgentControlPreferences(
+						self.messaging.agent_control_preferences.clone(),
+					));
 			}
 		}
 		if let Some(variant) = self.messaging.theme_variant_changed.take() {

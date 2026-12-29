@@ -7344,3 +7344,25 @@ export-saved-truncated =
         [one] { $count } Nachricht nach { $name } exportiert (am Sicherheitslimit gekürzt).
        *[other] { $count } Nachrichten nach { $name } exportiert (am Sicherheitslimit gekürzt).
     }
+
+agent-control-group = Lokale Agentensteuerung
+agent-control-enable-label = Lokalen Steuerungs-Socket aktivieren (CLI)
+agent-control-enable-description = Erlaubt lokalen Tools Ihres Benutzers (z. B. serein-ctl), freigegebene Unterhaltungen zu lesen und Nachrichten anzufordern.
+agent-control-privacy-notice = Freigegebene Unterhaltungen können von lokalen Tools gelesen und an externe KI-Anbieter gesendet werden. Das Senden erfordert in Serein immer Ihre Bestätigung.
+agent-control-socket-label = Steuerungsendpunkt
+agent-control-copy-socket = Kopieren
+agent-control-status-off = Aus
+agent-control-status-listening = Aktiv
+agent-control-allowed-heading = Freigegebene Unterhaltungen ({ $count }/{ $limit })
+agent-control-allowed-empty = Keine passenden zugänglichen Unterhaltungen.
+agent-control-allowed-filter = Unterhaltungen nach Name oder ID filtern…
+agent-control-allowed-clear = Alle löschen
+agent-control-sign-in-hint = Melde dich an, um festzulegen, auf welche Unterhaltungen lokale Tools zugreifen dürfen.
+agent-control-confirm-heading = Nachricht eines lokalen Tools bestätigen
+agent-control-confirm-subtitle = Ein lokales CLI oder ein KI-Agent möchte diese Nachricht über dein Konto senden.
+agent-control-confirm-warning = Prüfe Ziel und vollständigen Text vor dem Senden sorgfältig. Bestätige keine unerwarteten Anfragen.
+agent-control-confirm-destination = Ziel
+agent-control-confirm-reply = Antwort auf Nachricht { $id }
+agent-control-confirm-send = Nachricht senden
+agent-control-confirm-cancel = Abbrechen
+agent-control-confirm-unavailable = Das Senden an diese Unterhaltung ist derzeit nicht verfügbar.

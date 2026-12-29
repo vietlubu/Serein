@@ -7389,3 +7389,25 @@ export-saved-truncated =
         [many] Exportováno { $count } zprávy do { $name } (zkráceno na bezpečnostním limitu).
        *[other] Exportováno { $count } zpráv do { $name } (zkráceno na bezpečnostním limitu).
     }
+
+agent-control-group = Místní ovládání agenty
+agent-control-enable-label = Povolit místní řídicí soket (CLI)
+agent-control-enable-description = Umožní místním nástrojům běžícím pod vaším účtem (např. serein-ctl) číst povolené konverzace a žádat o odeslání zpráv.
+agent-control-privacy-notice = Povolené konverzace mohou místní nástroje číst a předávat externím poskytovatelům AI. Odeslání zprávy vždy vyžaduje vaše potvrzení v Sereinu.
+agent-control-socket-label = Řídicí koncový bod
+agent-control-copy-socket = Kopírovat
+agent-control-status-off = Vypnuto
+agent-control-status-listening = Naslouchá
+agent-control-allowed-heading = Povolené konverzace ({ $count }/{ $limit })
+agent-control-allowed-empty = Žádné odpovídající přístupné konverzace.
+agent-control-allowed-filter = Filtrovat konverzace podle názvu nebo ID…
+agent-control-allowed-clear = Vymazat vše
+agent-control-sign-in-hint = Přihlaste se a vyberte, ke kterým konverzacím mohou místní nástroje přistupovat.
+agent-control-confirm-heading = Potvrdit zprávu z místního nástroje
+agent-control-confirm-subtitle = Místní CLI nebo AI agent požádal o odeslání této zprávy přes váš účet.
+agent-control-confirm-warning = Před odesláním pečlivě zkontrolujte cíl i celý text. Neočekávané žádosti nepotvrzujte.
+agent-control-confirm-destination = Cíl
+agent-control-confirm-reply = Odpověď na zprávu { $id }
+agent-control-confirm-send = Odeslat zprávu
+agent-control-confirm-cancel = Zrušit
+agent-control-confirm-unavailable = Do této konverzace nyní nelze odeslat zprávu.

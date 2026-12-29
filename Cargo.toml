@@ -1,5 +1,5 @@
 [workspace]
-members = ["apps/desktop", "crates/*", "tools/*"]
+members = ["apps/desktop", "apps/serein-ctl", "crates/*", "tools/*"]
 default-members = ["apps/desktop"]
 resolver = "3"
 
@@ -9,6 +9,7 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 
 [workspace.dependencies]
+agent-ipc = { path = "crates/agent-ipc" }
 diagnostics = { path = "crates/diagnostics" }
 extensions = { path = "crates/extensions" }
 discord-voice = { path = "crates/discord-voice" }

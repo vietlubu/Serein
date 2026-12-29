@@ -2300,3 +2300,16 @@ reused; a full active tracker returns a local capacity failure. Session teardown
 drops the tracker. The existing semaphore allows at most four admitted REST
 requests; caller queues retain their own bounds. There is no new disk storage
 or logging.
+
+## Local agent control IPC
+
+The opt-in local agent control toggle is stored as `agent_control_enabled` inside
+the device-wide `app_preferences` JSON singleton (no schema change). It defaults to
+`false` and is omitted during serialization when `false`, keeping existing rows and
+size ceilings unchanged.
+
+Per-account conversation allowlists live in the additive SQLite table
+`agent_control_preferences(account, value)`. Each row stores a JSON object bounded
+by a SQL `CHECK` constraint and Rust validation to 4,096 UTF-8 bytes and at most
+128 unique non-zero decimal channel IDs. `forget_account` deletes the account's row,
+and no message ring buffer or IPC history is persisted on disk.

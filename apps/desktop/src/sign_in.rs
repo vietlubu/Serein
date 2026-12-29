@@ -100,6 +100,8 @@ impl Desktop {
 		self.state.interrupt_emoji_frecency();
 		self.state.interrupt_preloads();
 		self.connection = None;
+		self.local_control
+			.on_connection_stopped(&mut self.messaging);
 		if let Some(worker) = self.avatars.take() {
 			self.avatar_cleanup = Some(worker.shutdown());
 		}
@@ -113,6 +115,13 @@ impl Desktop {
 		self.messaging.channel_preferences_reload = false;
 		self.messaging.channel_preferences_save_pending = false;
 		self.messaging.channel_preferences_status = "";
+		self.messaging.agent_control_preferences = model::AgentControlPreferences::default();
+		self.messaging.agent_control_preferences_changed = false;
+		self.messaging.agent_control_preferences_loaded = false;
+		self.messaging.agent_control_preferences_load_pending = false;
+		self.messaging.agent_control_preferences_reload = false;
+		self.messaging.agent_control_preferences_save_pending = false;
+		self.messaging.agent_control_filter.clear();
 		self.presence_authoritative = false;
 		self.presence_saved = None;
 		// A restored login names its account in the token (unofficial layout), so its saved
@@ -237,6 +246,8 @@ impl Desktop {
 		self.login = None;
 		self.native.close();
 		self.connection = None;
+		self.local_control
+			.on_connection_stopped(&mut self.messaging);
 		self.pending_save = None;
 		self.pending_account_save = None;
 		let old_account = self.state.user.as_ref().filter(|_| !was_demo).map(|u| u.id);
@@ -572,6 +583,8 @@ impl Desktop {
 									store.cancel_load();
 								}
 								self.connection = None;
+								self.local_control
+									.on_connection_stopped(&mut self.messaging);
 								self.pending_save = None;
 								self.pending_account_save = None;
 								self.state.auth = AuthState::Unauthenticated;
@@ -1141,6 +1154,8 @@ impl Desktop {
 				store.cancel_load();
 			}
 			self.connection = None;
+			self.local_control
+				.on_connection_stopped(&mut self.messaging);
 			self.pending_save = None;
 			self.pending_account_save = None;
 			let generation = self.state.generation + 1;

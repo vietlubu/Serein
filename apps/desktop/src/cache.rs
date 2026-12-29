@@ -70,6 +70,8 @@ pub enum Operation {
 	SaveGifFavorites(Vec<model::Gif>),
 	LoadChannelPreferences,
 	SaveChannelPreferences(model::ChannelPreferences),
+	LoadAgentControlPreferences,
+	SaveAgentControlPreferences(model::AgentControlPreferences),
 	LoadAccountPresences,
 	SaveAccountPresence(model::OwnPresence),
 	LoadAccounts,
@@ -124,6 +126,8 @@ pub enum Outcome {
 	GifFavorites(Vec<model::Gif>),
 	ChannelPreferences(Result<model::ChannelPreferences, StoreError>),
 	ChannelPreferencesSaved(Result<(), StoreError>),
+	AgentControlPreferences(Result<model::AgentControlPreferences, StoreError>),
+	AgentControlPreferencesSaved(Result<(), StoreError>),
 	AccountPresences(Result<std::collections::BTreeMap<model::Id, model::OwnPresence>, StoreError>),
 	AccountPresenceSaved(Result<(), StoreError>),
 	/// The whole switcher roster, plus any accounts pruned to keep it bounded. Pruning is
@@ -241,7 +245,9 @@ impl Cache {
 		}
 	}
 	pub fn queue(&self, generation: u64, account: Id, operation: Operation) -> bool {
-		if matches!(&operation, Operation::SaveChannelPreferences(value) if !value.is_valid()) {
+		if matches!(&operation, Operation::SaveChannelPreferences(value) if !value.is_valid())
+			|| matches!(&operation, Operation::SaveAgentControlPreferences(value) if !value.is_valid())
+		{
 			return false;
 		}
 		let payload = match &operation {
@@ -448,6 +454,18 @@ fn execute(
 				Err(error) => Err(*error),
 			});
 		}
+		Operation::LoadAgentControlPreferences => {
+			return Outcome::AgentControlPreferences(match store {
+				Ok(store) => store.agent_control_preferences(account),
+				Err(error) => Err(*error),
+			});
+		}
+		Operation::SaveAgentControlPreferences(value) => {
+			return Outcome::AgentControlPreferencesSaved(match store {
+				Ok(store) => store.save_agent_control_preferences(account, value),
+				Err(error) => Err(*error),
+			});
+		}
 		Operation::LoadAccountPresences => {
 			return Outcome::AccountPresences(match store {
 				Ok(store) => store.account_presences(),
@@ -613,6 +631,8 @@ fn execute(
 		| Operation::SetAccountToken { .. }
 		| Operation::LoadChannelPreferences
 		| Operation::SaveChannelPreferences(_)
+		| Operation::LoadAgentControlPreferences
+		| Operation::SaveAgentControlPreferences(_)
 		| Operation::SaveAppPreferences(_)
 		| Operation::LoadReadingPreferences
 		| Operation::SaveReadingPreferences(_)
@@ -634,6 +654,8 @@ fn execute(
 			| Operation::SetAccountToken { .. }
 			| Operation::LoadChannelPreferences
 			| Operation::SaveChannelPreferences(_)
+			| Operation::LoadAgentControlPreferences
+			| Operation::SaveAgentControlPreferences(_)
 			| Operation::SaveAppPreferences(_)
 			| Operation::LoadReadingPreferences
 			| Operation::SaveReadingPreferences(_)

@@ -165,6 +165,7 @@ impl Settings {
 			network_bypass: ui.network_bypass.clone(),
 			grouped_plugins: ui.extensions.grouped().iter().cloned().collect(),
 			plugin_bar_left: ui.extensions.bar_left,
+			agent_control_enabled: ui.agent_control_enabled,
 		};
 		if value != self.current {
 			self.state.touched = true;
@@ -247,6 +248,7 @@ impl Settings {
 		ui.extensions
 			.set_grouped(value.grouped_plugins.iter().cloned().collect());
 		ui.extensions.bar_left = value.plugin_bar_left;
+		ui.agent_control_enabled = value.agent_control_enabled;
 		// Unreadable preferences fall back to defaults; never nag with setup on every launch.
 		ui.setup_pending = self.loaded && !value.setup_done;
 		ui::local_time::set_format(ui.time_format, ui.language);

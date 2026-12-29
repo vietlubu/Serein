@@ -7421,3 +7421,25 @@ export-saved-truncated =
         [many] Экспортировано { $count } сообщений в { $name } (обрезано по лимиту безопасности).
        *[other] Экспортировано { $count } сообщения в { $name } (обрезано по лимиту безопасности).
     }
+
+agent-control-group = Локальное управление агентами
+agent-control-enable-label = Включить локальный сокет управления (CLI)
+agent-control-enable-description = Разрешает локальным инструментам вашего пользователя (например, serein-ctl) читать разрешённые беседы и запрашивать отправку сообщений.
+agent-control-privacy-notice = Разрешённые беседы могут читаться локальными инструментами и передаваться внешним провайдерам ИИ. Отправка сообщения всегда требует вашего подтверждения в Serein.
+agent-control-socket-label = Адрес управления
+agent-control-copy-socket = Копировать
+agent-control-status-off = Выключено
+agent-control-status-listening = Ожидание подключений
+agent-control-allowed-heading = Разрешённые беседы ({ $count }/{ $limit })
+agent-control-allowed-empty = Нет подходящих доступных бесед.
+agent-control-allowed-filter = Фильтр бесед по имени или ID…
+agent-control-allowed-clear = Очистить всё
+agent-control-sign-in-hint = Войдите, чтобы выбрать беседы, доступные локальным инструментам.
+agent-control-confirm-heading = Подтвердить сообщение от локального инструмента
+agent-control-confirm-subtitle = Локальная CLI или ИИ-агент запросил отправку этого сообщения через ваш аккаунт.
+agent-control-confirm-warning = Внимательно проверьте получателя и полный текст перед отправкой. Не подтверждайте неожиданные запросы.
+agent-control-confirm-destination = Получатель
+agent-control-confirm-reply = В ответ на сообщение { $id }
+agent-control-confirm-send = Отправить сообщение
+agent-control-confirm-cancel = Отмена
+agent-control-confirm-unavailable = Отправка в эту беседу сейчас недоступна.

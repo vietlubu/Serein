@@ -18,12 +18,24 @@ use tokio::{
 	task::JoinHandle,
 };
 
+/// Lightweight live event tap for opt-in local agent `wait` requests.
+#[derive(Clone)]
+pub enum AgentLiveEvent {
+	Message(Arc<model::Message>),
+	PassiveUpdate(Arc<[(model::Id, model::Id)]>),
+	SessionEnded,
+}
+
 pub struct Connection {
 	pub commands: mpsc::Sender<Command>,
 	pub uploads: mpsc::Sender<crate::uploads::UploadRequest>,
 	pub events: ReliableEvents,
 	pub typing: mpsc::Receiver<Envelope>,
 	pub terminal: watch::Receiver<Option<Failure>>,
+	/// Shared REST client for spare-permit agent reads; cleared when the connection ends.
+	pub agent_api: watch::Receiver<Option<Arc<DiscordApi>>>,
+	/// Broadcast tap for live agent `wait` callers; only populated when a receiver exists.
+	pub agent_events: tokio::sync::broadcast::Sender<AgentLiveEvent>,
 	/// Why the session expired, recorded before `terminal` is published.
 	pub expiry: ExpirySlot,
 	/// Whether this connection reached READY, so a report can tell startup from mid-session.
@@ -108,6 +120,7 @@ pub fn take_confirmation_failure(
 }
 impl Drop for Connection {
 	fn drop(&mut self) {
+		let _ = self.agent_events.send(AgentLiveEvent::SessionEnded);
 		self.task.abort();
 	}
 }
@@ -260,6 +273,11 @@ impl Connection {
 		let (send, events) = reliable_events(ctx.clone());
 		let (typing_send, typing) = mpsc::channel(8);
 		let (finished, terminal) = watch::channel(None);
+		let (agent_api_send, agent_api) = watch::channel(None);
+		let (agent_events, _) = tokio::sync::broadcast::channel(256);
+		let gateway_agent_events = agent_events.clone();
+		let exit_agent_events = agent_events.clone();
+		let exit_agent_api = agent_api_send.clone();
 		let expiry = ExpirySlot::default();
 		let ready = Arc::new(AtomicBool::new(false));
 		let (api_expiry, gateway_ready) = (expiry.clone(), ready.clone());
@@ -322,6 +340,7 @@ impl Connection {
                 // token ends the session through Gateway close 4004, a bot through READY.
                 let (identity_send,identity)=watch::channel(None::<model::User>);
                 let api=Arc::new(api);
+                let _ = agent_api_send.send_replace(Some(api.clone()));
 				// Only a saved login knows its account before READY.
 				let cached = expected_user.or(token_account).and_then(|id| cached_presence.get(&id)).cloned().filter(|presence| presence.valid());
 				let account_presence_send = Arc::new(account_presence_send);
@@ -460,6 +479,26 @@ impl Connection {
                         if event.ready_navigation().is_some() || matches!(&event,Event::Resumed) {let _=voice_online.send(true);}
                         if matches!(&event,Event::Disconnected|Event::Resync) {let _=voice_online.send(false);}
                         if let Event::Voice(client_core::voice::Event::TakenOver{channel,request})=&event {let _=gateway_takeover.send_replace(Some((*channel,*request)));}
+                        if gateway_agent_events.receiver_count() > 0 {
+                            match &event {
+                                Event::Message(message) => {
+                                    let _ = gateway_agent_events.send(AgentLiveEvent::Message(Arc::new(message.clone())));
+                                }
+                                Event::ReadState(client_core::read_state::Event::Latest(pairs)) => {
+                                    let updates: Vec<(model::Id, model::Id)> = pairs
+                                        .iter()
+                                        .filter_map(|(channel, last)| match last {
+                                            model::Patch::Value(id) => Some((*channel, *id)),
+                                            model::Patch::Absent | model::Patch::Null => None,
+                                        })
+                                        .collect();
+                                    if !updates.is_empty() {
+                                        let _ = gateway_agent_events.send(AgentLiveEvent::PassiveUpdate(Arc::from(updates)));
+                                    }
+                                }
+                                _ => {}
+                            }
+                        }
                         gateway_emit(event)
                     }).await.err().unwrap_or(Failure::Network).protocol_at("Gateway connection: unsupported handshake or event");
                     // Gateway Expired is only close 4004; an earlier REST cause is kept.
@@ -1029,6 +1068,8 @@ impl Connection {
                 }
                 Ok::<(),Failure>(())
             }.await;
+            let _ = exit_agent_api.send_replace(None);
+            let _ = exit_agent_events.send(AgentLiveEvent::SessionEnded);
             if let Err(f)=result {publish_terminal(&finished, f);wake.request_repaint();}
         });
 		Self {
@@ -1037,6 +1078,8 @@ impl Connection {
 			events,
 			typing,
 			terminal,
+			agent_api,
+			agent_events,
 			expiry,
 			ready,
 			gateway_report,

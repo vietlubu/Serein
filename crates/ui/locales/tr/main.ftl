@@ -7244,3 +7244,25 @@ export-saved-truncated =
         [one] { $count } mesaj { $name } konumuna aktarıldı (güvenlik sınırında kesildi).
        *[other] { $count } mesaj { $name } konumuna aktarıldı (güvenlik sınırında kesildi).
     }
+
+agent-control-group = Yerel aracı denetimi
+agent-control-enable-label = Yerel denetim soketini etkinleştir (CLI)
+agent-control-enable-description = Kullanıcınız olarak çalışan yerel araçların (ör. serein-ctl) izin verilen sohbetleri okumasına ve mesaj gönderme isteği oluşturmasına izin verir.
+agent-control-privacy-notice = İzin verilen sohbetler yerel araçlar tarafından okunabilir ve harici yapay zeka sağlayıcılarına iletilebilir. Mesaj göndermek her zaman Serein içinde onayınızı gerektirir.
+agent-control-socket-label = Denetim uç noktası
+agent-control-copy-socket = Kopyala
+agent-control-status-off = Kapalı
+agent-control-status-listening = Dinleniyor
+agent-control-allowed-heading = İzin verilen sohbetler ({ $count }/{ $limit })
+agent-control-allowed-empty = Eşleşen erişilebilir sohbet yok.
+agent-control-allowed-filter = Sohbetleri ad veya kimliğe göre filtrele…
+agent-control-allowed-clear = Tümünü temizle
+agent-control-sign-in-hint = Yerel araçların hangi sohbetlere erişebileceğini seçmek için oturum açın.
+agent-control-confirm-heading = Yerel araçtan gelen mesajı onayla
+agent-control-confirm-subtitle = Yerel bir CLI veya yapay zeka aracısı hesabınızdan bu mesajı göndermeyi istedi.
+agent-control-confirm-warning = Göndermeden önce hedefi ve tam metni dikkatle inceleyin. Beklenmedik istekleri onaylamayın.
+agent-control-confirm-destination = Hedef
+agent-control-confirm-reply = { $id } numaralı mesaja yanıt
+agent-control-confirm-send = Mesaj gönder
+agent-control-confirm-cancel = İptal
+agent-control-confirm-unavailable = Bu sohbete şu anda mesaj gönderilemiyor.
