@@ -7329,3 +7329,26 @@ translation-language-label = Traduire en
 translation-model-label = Modèle
 
 keybinds-action-jump-to-oldest-unread = Aller au plus ancien message non lu
+
+slash-builtin-export = Exporter les messages de discussion dans un fichier journal.
+export-save-title = Exporter le journal de discussion
+export-running = Exportation du journal…
+export-invalid-usage = Utilisez /export [count|all] avec un nombre de 1 à 2 000.
+export-error-already-running = Une exportation est déjà en cours.
+export-error-forum = Ouvrez une publication pour exporter ses messages.
+export-error-no-history = Vous ne pouvez pas lire l'historique de cette conversation.
+export-error-disconnected = Connectez-vous à Discord avant d'exporter.
+export-error-load = Impossible de charger les messages à exporter.
+export-error-invalid-page = Discord a renvoyé une page de messages invalide.
+export-error-save = Impossible d'enregistrer le journal exporté.
+export-empty = Aucun message à exporter.
+export-saved =
+    { $count ->
+        [one] { $count } message exporté vers { $name }.
+       *[other] { $count } messages exportés vers { $name }.
+    }
+export-saved-truncated =
+    { $count ->
+        [one] { $count } message exporté vers { $name } (tronqué à la limite de sécurité).
+       *[other] { $count } messages exportés vers { $name } (tronqué à la limite de sécurité).
+    }

@@ -7294,3 +7294,18 @@ inbox-mark-visible-read = Đánh dấu mục hiển thị là đã đọc
 slowmode-immune = Không bị giới hạn bởi chế độ chậm
 
 keybinds-action-jump-to-oldest-unread = Chuyển đến tin nhắn chưa đọc cũ nhất
+
+slash-builtin-export = Xuất tin nhắn trò chuyện ra tệp nhật ký.
+export-save-title = Xuất nhật ký trò chuyện
+export-running = Đang xuất nhật ký trò chuyện…
+export-invalid-usage = Dùng /export [count|all] với số lượng từ 1 đến 2.000.
+export-error-already-running = Đang có một tác vụ xuất khác chạy.
+export-error-forum = Hãy mở một bài viết để xuất tin nhắn.
+export-error-no-history = Bạn không có quyền đọc lịch sử cuộc trò chuyện này.
+export-error-disconnected = Hãy kết nối Discord trước khi xuất.
+export-error-load = Không thể tải tin nhắn để xuất.
+export-error-invalid-page = Discord trả về trang tin nhắn không hợp lệ.
+export-error-save = Không thể lưu tệp nhật ký đã xuất.
+export-empty = Không có tin nhắn nào để xuất.
+export-saved = Đã xuất { $count } tin nhắn vào { $name }.
+export-saved-truncated = Đã xuất { $count } tin nhắn vào { $name } (đã cắt tại giới hạn an toàn).

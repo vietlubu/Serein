@@ -7407,3 +7407,30 @@ composer-format-underline = Подчёркнутый
 slowmode-immune = Медленный режим на вас не действует
 
 keybinds-action-jump-to-oldest-unread = Перейти к самому старому непрочитанному сообщению
+
+slash-builtin-export = Экспортировать сообщения чата в файл журнала.
+export-save-title = Экспорт журнала чата
+export-running = Экспорт журнала чата…
+export-invalid-usage = Используйте /export [count|all] с числом от 1 до 2 000.
+export-error-already-running = Экспорт уже выполняется.
+export-error-forum = Откройте публикацию, чтобы экспортировать её сообщения.
+export-error-no-history = У вас нет доступа к истории этой переписки.
+export-error-disconnected = Подключитесь к Discord перед экспортом.
+export-error-load = Не удалось загрузить сообщения для экспорта.
+export-error-invalid-page = Discord вернул недопустимую страницу сообщений.
+export-error-save = Не удалось сохранить экспортированный журнал.
+export-empty = Нет сообщений для экспорта.
+export-saved =
+    { $count ->
+        [one] Экспортировано { $count } сообщение в { $name }.
+        [few] Экспортировано { $count } сообщения в { $name }.
+        [many] Экспортировано { $count } сообщений в { $name }.
+       *[other] Экспортировано { $count } сообщения в { $name }.
+    }
+export-saved-truncated =
+    { $count ->
+        [one] Экспортировано { $count } сообщение в { $name } (обрезано по лимиту безопасности).
+        [few] Экспортировано { $count } сообщения в { $name } (обрезано по лимиту безопасности).
+        [many] Экспортировано { $count } сообщений в { $name } (обрезано по лимиту безопасности).
+       *[other] Экспортировано { $count } сообщения в { $name } (обрезано по лимиту безопасности).
+    }

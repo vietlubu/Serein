@@ -4,6 +4,7 @@ use model::Id;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Builtin {
+	Export,
 	Gif,
 	Me,
 	Msg,
@@ -29,6 +30,12 @@ pub(super) struct Descriptor {
 }
 
 pub(super) const ALL: &[Descriptor] = &[
+	Descriptor {
+		command: Builtin::Export,
+		name: "export",
+		description: "slash-builtin-export",
+		usage: "/export [count|all]",
+	},
 	Descriptor {
 		command: Builtin::Gif,
 		name: "gif",
@@ -98,6 +105,7 @@ pub(super) enum Action<'a> {
 	Stickers(&'a str),
 	Message { recipient: &'a str, text: &'a str },
 	Summary { count: u16, instruction: &'a str },
+	Export(client_core::export::Scope),
 }
 
 /// Completion is only active for the leading command token, never inline text.
@@ -151,6 +159,25 @@ impl<'a> Invocation<'a> {
 						count: client_core::summary::DEFAULT_COUNT,
 						instruction: text.trim(),
 					})
+				};
+			}
+			Builtin::Export => {
+				let trimmed = text.trim();
+				return if trimmed.is_empty() {
+					Ok(Action::Export(client_core::export::Scope::Count(
+						client_core::export::DEFAULT_COUNT,
+					)))
+				} else if trimmed.eq_ignore_ascii_case("all") {
+					Ok(Action::Export(client_core::export::Scope::All))
+				} else if trimmed.bytes().all(|b| b.is_ascii_digit()) {
+					trimmed
+						.parse()
+						.ok()
+						.filter(|count| (1..=client_core::export::MAX_COUNT).contains(count))
+						.map(|count| Action::Export(client_core::export::Scope::Count(count)))
+						.ok_or("export-invalid-usage")
+				} else {
+					Err("export-invalid-usage")
 				};
 			}
 			Builtin::Msg => {
@@ -272,6 +299,12 @@ impl crate::MessagingUi {
 			Ok(action) => action,
 			Err(error) => {
 				state.status = error;
+				if invocation.command == Builtin::Export {
+					self.toasts.push(
+						crate::design::Level::Error,
+						crate::i18n::translate_if_key(error),
+					);
+				}
 				return true;
 			}
 		};
@@ -328,6 +361,19 @@ impl crate::MessagingUi {
 					Err(error) => state.status = error,
 				}
 			}
+			Action::Export(scope) => match state.request_export(channel, scope) {
+				Ok(command) => {
+					self.clear_draft(state, channel);
+					commands.push(command);
+				}
+				Err(error) => {
+					state.status = error;
+					self.toasts.push(
+						crate::design::Level::Error,
+						crate::i18n::translate_if_key(error),
+					);
+				}
+			},
 			Action::Message { recipient, text } => {
 				self.open_slash_direct(state, channel, &source, recipient, text, false, commands);
 			}
@@ -534,6 +580,18 @@ mod tests {
 				Ok(Action::Summary { count, instruction })
 			);
 		}
+		for (input, expected) in [
+			(
+				"/export",
+				client_core::export::Scope::Count(client_core::export::DEFAULT_COUNT),
+			),
+			("/export 50", client_core::export::Scope::Count(50)),
+			("/export 2000", client_core::export::Scope::Count(2_000)),
+			("/export all", client_core::export::Scope::All),
+			("/export ALL", client_core::export::Scope::All),
+		] {
+			assert_eq!(parse(input).unwrap().action(), Ok(Action::Export(expected)));
+		}
 		for input in [
 			"/me",
 			"/spoiler\n\t",
@@ -541,6 +599,10 @@ mod tests {
 			"/summary 0",
 			"/summary 501",
 			"/summary 99999",
+			"/export 0",
+			"/export 2001",
+			"/export foo",
+			"/export 50 extra",
 		] {
 			assert!(parse(input).unwrap().action().is_err());
 		}

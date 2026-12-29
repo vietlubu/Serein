@@ -7317,3 +7317,26 @@ translation-language-label = Traduci in
 translation-model-label = Modello
 
 keybinds-action-jump-to-oldest-unread = Vai al messaggio non letto più vecchio
+
+slash-builtin-export = Esporta i messaggi della chat in un file di registro.
+export-save-title = Esporta registro della chat
+export-running = Esportazione del registro in corso…
+export-invalid-usage = Usa /export [count|all] con un numero da 1 a 2.000.
+export-error-already-running = Un'esportazione è già in corso.
+export-error-forum = Apri un post per esportarne i messaggi.
+export-error-no-history = Non puoi leggere la cronologia di questa conversazione.
+export-error-disconnected = Connettiti a Discord prima di esportare.
+export-error-load = Impossibile caricare i messaggi per l'esportazione.
+export-error-invalid-page = Discord ha restituito una pagina di messaggi non valida.
+export-error-save = Impossibile salvare il registro esportato.
+export-empty = Nessun messaggio da esportare.
+export-saved =
+    { $count ->
+        [one] Esportato { $count } messaggio in { $name }.
+       *[other] Esportati { $count } messaggi in { $name }.
+    }
+export-saved-truncated =
+    { $count ->
+        [one] Esportato { $count } messaggio in { $name } (troncato al limite di sicurezza).
+       *[other] Esportati { $count } messaggi in { $name } (troncato al limite di sicurezza).
+    }

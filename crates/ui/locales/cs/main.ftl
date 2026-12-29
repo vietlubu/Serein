@@ -7373,3 +7373,30 @@ translation-language-label = Překládat do
 translation-model-label = Model
 
 keybinds-action-jump-to-oldest-unread = Přejít na nejstarší nepřečtenou zprávu
+
+slash-builtin-export = Exportovat zprávy z chatu do souboru protokolu.
+export-save-title = Exportovat protokol chatu
+export-running = Exportuje se protokol chatu…
+export-invalid-usage = Použijte /export [count|all] s počtem od 1 do 2 000.
+export-error-already-running = Export již probíhá.
+export-error-forum = Otevřete příspěvek, chcete-li exportovat jeho zprávy.
+export-error-no-history = Nemůžete číst historii této konverzace.
+export-error-disconnected = Před exportem se připojte k Discordu.
+export-error-load = Nepodařilo se načíst zprávy pro export.
+export-error-invalid-page = Discord vrátil neplatnou stránku zpráv.
+export-error-save = Nepodařilo se uložit exportovaný protokol chatu.
+export-empty = Žádné zprávy k exportu.
+export-saved =
+    { $count ->
+        [one] Exportována { $count } zpráva do { $name }.
+        [few] Exportovány { $count } zprávy do { $name }.
+        [many] Exportováno { $count } zprávy do { $name }.
+       *[other] Exportováno { $count } zpráv do { $name }.
+    }
+export-saved-truncated =
+    { $count ->
+        [one] Exportována { $count } zpráva do { $name } (zkráceno na bezpečnostním limitu).
+        [few] Exportovány { $count } zprávy do { $name } (zkráceno na bezpečnostním limitu).
+        [many] Exportováno { $count } zprávy do { $name } (zkráceno na bezpečnostním limitu).
+       *[other] Exportováno { $count } zpráv do { $name } (zkráceno na bezpečnostním limitu).
+    }

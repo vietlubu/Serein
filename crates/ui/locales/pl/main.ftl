@@ -7402,3 +7402,30 @@ translation-language-label = Tłumacz na
 translation-model-label = Model
 
 keybinds-action-jump-to-oldest-unread = Przejdź do najstarszej nieprzeczytanej wiadomości
+
+slash-builtin-export = Eksportuj wiadomości czatu do pliku dziennika.
+export-save-title = Eksportuj dziennik czatu
+export-running = Eksportowanie dziennika czatu…
+export-invalid-usage = Użyj /export [count|all] z liczbą od 1 do 2 000.
+export-error-already-running = Eksport jest już w toku.
+export-error-forum = Otwórz wpis, aby wyeksportować jego wiadomości.
+export-error-no-history = Nie możesz czytać historii tej rozmowy.
+export-error-disconnected = Połącz się z Discordem przed eksportem.
+export-error-load = Nie udało się wczytać wiadomości do eksportu.
+export-error-invalid-page = Discord zwrócił nieprawidłową stronę wiadomości.
+export-error-save = Nie udało się zapisać wyeksportowanego dziennika.
+export-empty = Brak wiadomości do wyeksportowania.
+export-saved =
+    { $count ->
+        [one] Wyeksportowano { $count } wiadomość do { $name }.
+        [few] Wyeksportowano { $count } wiadomości do { $name }.
+        [many] Wyeksportowano { $count } wiadomości do { $name }.
+       *[other] Wyeksportowano { $count } wiadomości do { $name }.
+    }
+export-saved-truncated =
+    { $count ->
+        [one] Wyeksportowano { $count } wiadomość do { $name } (ucięto na limicie bezpieczeństwa).
+        [few] Wyeksportowano { $count } wiadomości do { $name } (ucięto na limicie bezpieczeństwa).
+        [many] Wyeksportowano { $count } wiadomości do { $name } (ucięto na limicie bezpieczeństwa).
+       *[other] Wyeksportowano { $count } wiadomości do { $name } (ucięto na limicie bezpieczeństwa).
+    }

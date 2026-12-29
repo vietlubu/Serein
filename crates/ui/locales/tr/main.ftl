@@ -7227,3 +7227,26 @@ translation-language-label = Çeviri dili
 translation-model-label = Model
 
 keybinds-action-jump-to-oldest-unread = En eski okunmamış mesaja git
+
+slash-builtin-export = Sohbet mesajlarını bir günlük dosyasına aktar.
+export-save-title = Sohbet günlüğünü dışa aktar
+export-running = Sohbet günlüğü dışa aktarılıyor…
+export-invalid-usage = 1 ile 2.000 arasında bir sayıyla /export [count|all] kullanın.
+export-error-already-running = Bir dışa aktarma zaten sürüyor.
+export-error-forum = Mesajlarını dışa aktarmak için bir gönderi açın.
+export-error-no-history = Bu sohbetin geçmişini okuyamazsınız.
+export-error-disconnected = Dışa aktarmadan önce Discord'a bağlanın.
+export-error-load = Dışa aktarma için mesajlar yüklenemedi.
+export-error-invalid-page = Discord geçersiz bir mesaj sayfası döndürdü.
+export-error-save = Dışa aktarılan sohbet günlüğü kaydedilemedi.
+export-empty = Dışa aktarılacak mesaj yok.
+export-saved =
+    { $count ->
+        [one] { $count } mesaj { $name } konumuna aktarıldı.
+       *[other] { $count } mesaj { $name } konumuna aktarıldı.
+    }
+export-saved-truncated =
+    { $count ->
+        [one] { $count } mesaj { $name } konumuna aktarıldı (güvenlik sınırında kesildi).
+       *[other] { $count } mesaj { $name } konumuna aktarıldı (güvenlik sınırında kesildi).
+    }

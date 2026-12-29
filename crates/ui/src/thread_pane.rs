@@ -1037,6 +1037,17 @@ impl ThreadPaneUi {
 					}
 				}
 			}
+			Ok(Action::Export(scope)) => match state.request_export(thread, scope) {
+				Ok(command) => commands.push(command),
+				Err(error) => {
+					state.status = error;
+					host.toasts.push(
+						crate::design::Level::Error,
+						crate::i18n::translate_if_key(error),
+					);
+					return None;
+				}
+			},
 			Ok(Action::Message { recipient, text }) => {
 				if !host.open_slash_direct(state, thread, draft, recipient, text, true, commands) {
 					return None;
@@ -1044,6 +1055,12 @@ impl ThreadPaneUi {
 			}
 			Err(error) => {
 				state.status = error;
+				if invocation.command == slash_builtin::Builtin::Export {
+					host.toasts.push(
+						crate::design::Level::Error,
+						crate::i18n::translate_if_key(error),
+					);
+				}
 				return None;
 			}
 		}
