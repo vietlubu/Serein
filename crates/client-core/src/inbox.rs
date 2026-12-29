@@ -102,7 +102,11 @@ impl State {
 		let Some(c) = self.channel(channel) else {
 			return false;
 		};
-		if !c.supports_text() || matches!(c.kind, 15 | 16) || !self.can_view(channel) {
+		if !c.supports_text()
+			|| matches!(c.kind, 15 | 16)
+			|| !self.can_view(channel)
+			|| self.is_unjoined_thread(c)
+		{
 			return false;
 		}
 		if c.guild.is_some() {

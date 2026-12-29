@@ -162,6 +162,16 @@ impl State {
 			&& self.thread_member(thread.id).is_some()
 	}
 
+	/// Whether `channel` is a thread (`10..=12`) the account has not joined.
+	pub fn is_unjoined_thread(&self, channel: &Channel) -> bool {
+		matches!(channel.kind, 10..=12) && !self.thread_joined(channel)
+	}
+
+	/// Whether `channel` is a private thread (`kind == 12`) the account has not joined.
+	pub fn is_unjoined_private_thread(&self, channel: &Channel) -> bool {
+		channel.kind == 12 && !self.thread_joined(channel)
+	}
+
 	/// Unread that keeps a thread listed even beneath a muted parent: a mention, or unread
 	/// messages while the thread itself is not muted.
 	fn thread_unread_relevant(&self, thread: &Channel, now: i64) -> bool {

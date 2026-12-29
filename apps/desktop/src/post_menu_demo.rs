@@ -152,6 +152,11 @@ pub fn check() {
 			"Hello <@{}> <@!{}> <@&999> <#{}>",
 			owner.id, owner.id, post.id
 		);
+		alerts.thread_info.entry(post.id).or_default().member = Some(model::threads::Member {
+			joined: 1,
+			muted: false,
+			mute_end: None,
+		});
 		alerts.apply(Envelope {
 			generation: alerts.generation,
 			event: client_core::Event::Message(message),

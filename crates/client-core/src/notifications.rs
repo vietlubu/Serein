@@ -722,7 +722,11 @@ impl State {
 	/// history can undercount; a partial HTTP read can retain a stale service baseline
 	/// until the Gateway count arrives. This is not an exact total unread count.
 	pub fn unread_count(&self, channel: Id) -> u32 {
-		if self.can_view(channel) {
+		if self.can_view(channel)
+			&& !self
+				.channel(channel)
+				.is_some_and(|c| self.is_unjoined_thread(c))
+		{
 			self.read_state.activity.count(channel, false)
 		} else {
 			0
@@ -731,7 +735,12 @@ impl State {
 	pub fn mention_count(&self, channel: Id) -> u32 {
 		// Most channels have no mentions; skip the permission lookup for those.
 		let count = self.read_state.activity.count(channel, true);
-		if count > 0 && self.can_view(channel) {
+		if count > 0
+			&& self.can_view(channel)
+			&& !self
+				.channel(channel)
+				.is_some_and(|c| self.is_unjoined_thread(c))
+		{
 			count
 		} else {
 			0
@@ -789,6 +798,9 @@ impl State {
 		let Some(channel) = self.channel(channel).filter(|c| c.supports_text()) else {
 			return false;
 		};
+		if self.is_unjoined_thread(channel) {
+			return false;
+		}
 		if channel.guild.is_some() && self.notification_preferences.dnd.is_none() {
 			return false;
 		}
@@ -1160,12 +1172,13 @@ impl State {
 		if !model::valid_mention_roles(&message.mention_roles) {
 			return;
 		}
-		if !self
+		let Some(channel) = self
 			.channel(message.channel)
-			.is_some_and(|channel| channel.supports_text())
-		{
+			.filter(|channel| channel.supports_text())
+		else {
 			return;
-		}
+		};
+		let unjoined_thread = self.is_unjoined_thread(channel);
 		let activity = &mut self.read_state.activity;
 		let previous = activity.high_water.get(&message.channel).copied();
 		if previous.is_some_and(|id| message.id <= id) {
@@ -1187,6 +1200,9 @@ impl State {
 				mention_count: Some(0),
 				version: None,
 			});
+			return;
+		}
+		if unjoined_thread {
 			return;
 		}
 		if self
@@ -1457,9 +1473,79 @@ mod tests {
 		thread.id = Id(30);
 		thread.kind = 11;
 		thread.parent_id = Some(Id(20));
+		let mut private_thread = thread.clone();
+		private_thread.id = Id(31);
+		private_thread.kind = 12;
+		let mut forum = state.channels[0].clone();
+		forum.id = Id(40);
+		forum.kind = 15;
+		forum.parent_id = None;
+		let mut post = thread.clone();
+		post.id = Id(41);
+		post.parent_id = Some(Id(40));
+		post.last_message = Some(Id(100));
 		state.channels[0].parent_id = Some(Id(19));
-		state.channels.extend([category, thread.clone()]);
+		state
+			.channels
+			.extend([category, thread.clone(), private_thread, forum, post]);
+		state.permissions.channels.insert(
+			Id(40),
+			p::Channel {
+				id: Id(40),
+				guild: Id(1),
+				overwrites: Some(vec![]),
+			},
+		);
+		state.permissions.clear_cache();
 		state.invalidate_navigation();
+		state
+			.apply_read_state(crate::read_state::Event::Ack {
+				channel: Id(40),
+				message: Some(Id(1)),
+				manual: false,
+				mention_count: Some(0),
+				version: None,
+			})
+			.unwrap();
+
+		for (offset, id) in [Id(30), Id(31)].into_iter().enumerate() {
+			assert!(!state.notification_allowed(id));
+			assert!(!state.notification_allowed_for(id, false));
+			let base = 100 + offset as u64 * 10;
+			let mut plain = message(base, id.0);
+			plain.author.id = Id(3);
+			state.observe_notification(&plain);
+			let mut mentioned = message(base + 1, id.0);
+			mentioned.author.id = Id(3);
+			mentioned.mentions = vec![state.user.clone().unwrap()];
+			mentioned.mention_everyone = true;
+			state.observe_notification(&mentioned);
+			assert!(state.take_notification().is_none());
+			assert_eq!(state.unread_count(id), 0);
+			assert_eq!(state.mention_count(id), 0);
+			assert!(!state.inbox_unread(id));
+
+			state
+				.apply_read_state(crate::read_state::Event::Ack {
+					channel: id,
+					message: Some(Id(base)),
+					manual: false,
+					mention_count: Some(2),
+					version: None,
+				})
+				.unwrap();
+			assert_eq!(state.mention_count(id), 0);
+			assert_eq!(state.unread_count(id), 0);
+			assert!(!state.inbox_unread(id));
+		}
+		assert!(state.post_lights_forum(state.channel(Id(41)).unwrap()));
+		assert!(!state.inbox_unread(Id(41)));
+
+		state.thread_info.entry(Id(30)).or_default().member = Some(model::threads::Member {
+			joined: 1,
+			muted: false,
+			mute_end: None,
+		});
 		assert!(state.notification_allowed(Id(30)));
 
 		let later = (State::permission_time() + 60) * 1_000;

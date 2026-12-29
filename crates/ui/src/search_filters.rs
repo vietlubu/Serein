@@ -175,6 +175,7 @@ pub fn channels(state: &State) -> Vec<&Channel> {
 			channel.guild == Some(guild)
 				&& channel.supports_text()
 				&& state.can_read_history(channel.id)
+				&& !state.is_unjoined_private_thread(channel)
 		})
 		.take(500)
 		.collect();
@@ -388,6 +389,7 @@ fn channel_id(value: &str, state: &State, labels: &Labels) -> Option<Id> {
 				channel.guild == current_guild
 					&& channel.supports_text()
 					&& state.can_read_history(channel.id)
+					&& !state.is_unjoined_private_thread(channel)
 			})
 		})
 		.or_else(|| {

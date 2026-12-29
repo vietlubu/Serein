@@ -816,6 +816,7 @@ impl Menu {
 					guild.is_some()
 						&& c.guild == guild
 						&& matches!(c.kind, 0 | 5 | 10..=12 | 15 | 16)
+						&& !state.is_unjoined_private_thread(c)
 				})
 				.filter_map(|c| {
 					rank(&query, &c.name, c.id).map(|r| {

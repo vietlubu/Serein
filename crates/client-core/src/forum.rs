@@ -279,7 +279,11 @@ impl State {
 		let mut posts: Vec<_> = self
 			.channels
 			.iter()
-			.filter(|c| c.parent_id == Some(parent) && matches!(c.kind, 11 | 12))
+			.filter(|c| {
+				c.parent_id == Some(parent)
+					&& matches!(c.kind, 11 | 12)
+					&& !self.is_unjoined_private_thread(c)
+			})
 			.collect();
 		posts.sort_by_key(|c| {
 			(

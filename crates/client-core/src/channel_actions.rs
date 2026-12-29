@@ -1213,13 +1213,21 @@ impl State {
 						self.status = status;
 						return Ok(());
 					}
-					if let Some(member) = self
-						.thread_info
-						.get_mut(&channel)
-						.and_then(|info| info.member.as_mut())
-					{
+					if details.followed {
+						let member = self
+							.thread_info
+							.entry(channel)
+							.or_default()
+							.member
+							.get_or_insert(model::threads::Member {
+								joined: Self::permission_time() * 1_000,
+								muted: details.muted,
+								mute_end: details.mute_until.map(|until| until * 1_000),
+							});
 						member.muted = details.muted;
 						member.mute_end = details.mute_until.map(|until| until * 1_000);
+					} else if let Some(info) = self.thread_info.get_mut(&channel) {
+						info.member = None;
 					}
 					self.channel_actions.post_owner = details.owner.map(|owner| (channel, owner));
 					self.channel_actions.post = Some((channel, details));
@@ -1289,6 +1297,15 @@ impl State {
 					if matches!(action, Action::CreateThread { .. })
 						&& self.channel(target).is_some()
 					{
+						self.thread_info
+							.entry(target)
+							.or_default()
+							.member
+							.get_or_insert(model::threads::Member {
+								joined: Self::permission_time() * 1_000,
+								muted: false,
+								mute_end: None,
+							});
 						self.channel_actions.created_thread = Some((channel, request, target));
 					}
 					if reference {
@@ -2830,6 +2847,7 @@ mod tests {
 		let command = state.request_channel_action(Id(3), private(None)).unwrap();
 		finish(&mut state, command, secret);
 		assert_eq!(state.channel(Id(50)).map(|c| c.kind), Some(12));
+		assert!(state.thread_joined(state.channel(Id(50)).unwrap()));
 		assert!(state.channel_action_succeeded(Id(3)));
 	}
 }
