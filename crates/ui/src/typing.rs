@@ -73,6 +73,12 @@ fn segments(state: &State, channel: Id, now: Instant) -> Option<Vec<(String, Opt
 		}
 		out.push((crate::i18n::translate("ai-summary-running"), None));
 	}
+	if state.export_running(channel) {
+		if !out.is_empty() {
+			out.push((" · ".into(), None));
+		}
+		out.push((crate::i18n::translate("export-running"), None));
+	}
 	(!out.is_empty()).then_some(out)
 }
 
@@ -242,8 +248,8 @@ pub(super) fn overlay(
 		egui::WidgetInfo::labeled(egui::Role::Label, true, text)
 	});
 	let frame = std::time::Duration::from_millis(80);
-	if state.summary_running(channel) {
-		// The provider's answer repaints and ends the indicator.
+	if state.summary_running(channel) || state.export_running(channel) {
+		// The provider's answer or finished export repaints and ends the indicator.
 		if animate {
 			ui.ctx().request_repaint_after(frame);
 		}

@@ -412,7 +412,7 @@ five seconds, and a request the pointer left behind is cancelled after three fra
 ## Slash commands - September 22, 2026
 
 Typing `/` opens a native, searchable command picker with built-in/application filters,
-keyboard selection and a bounded argument form. Local commands are `/gif`, `/sticker`,
+keyboard selection and a bounded argument form. Local commands are `/export`, `/gif`, `/sticker`,
 `/me`, `/msg`, `/shrug`, `/spoiler`, `/summary`, `/tableflip` and `/unflip`; they reuse existing
 message, DM and media flows. Scheduled sends (`/schedule`) are not implemented.
 Select with Up/Down and Tab/Enter, or click a row. Selection fills the composer;
@@ -436,6 +436,14 @@ and uses only the configured API key. Running `/summary` authorizes sending thos
 the selected provider. The answer stays in memory as a private row in its original conversation.
 Serein finds `omp` on `PATH`, `~/.bun/bin`, `~/.local/bin`, `/opt/homebrew/bin` or `/usr/local/bin`.
 Commands invoked from the thread pane use the open thread as their conversation.
+
+`/export [count|all]` exports the newest 1–2,000 messages (default 200) or full history when
+`all` is given — capped at 5,000 messages, 100 pages, 2 MiB per page, 16 MiB buffered and 16 MiB
+formatted UTF-8 output — of the selected channel, DM or thread (including from the side thread
+pane) through the documented `GET /channels/{channel}/messages` route. After loading finishes,
+Serein opens the native Save File dialog for a `.log` / `.txt` file and writes directly to the
+chosen destination with no automatic saves; cancelling closes silently. Forum containers require
+opening a post first. Channel mentions resolve only for channels the account can view.
 
 The explicit Globe action sends only the selected message to Google Translate, OMP or the
 OpenAI-compatible API. Translation and summary can use different providers and models. They

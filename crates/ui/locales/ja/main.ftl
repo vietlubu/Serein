@@ -7203,3 +7203,18 @@ translation-language-label = 翻訳先の言語
 translation-model-label = モデル
 
 keybinds-action-jump-to-oldest-unread = 最も古い未読メッセージに移動
+
+slash-builtin-export = チャットメッセージをログファイルにエクスポートします。
+export-save-title = チャットログをエクスポート
+export-running = チャットログをエクスポートしています…
+export-invalid-usage = 1〜2,000の件数で /export [count|all] を使用してください。
+export-error-already-running = すでにエクスポートを実行中です。
+export-error-forum = メッセージをエクスポートするには投稿を開いてください。
+export-error-no-history = この会話の履歴を読む権限がありません。
+export-error-disconnected = エクスポートする前に Discord に接続してください。
+export-error-load = エクスポート用のメッセージを読み込めませんでした。
+export-error-invalid-page = Discord から無効なメッセージページが返されました。
+export-error-save = エクスポートしたチャットログを保存できませんでした。
+export-empty = エクスポートするメッセージがありません。
+export-saved = { $count } 件のメッセージを { $name } にエクスポートしました。
+export-saved-truncated = { $count } 件のメッセージを { $name } にエクスポートしました（安全上限で切り詰め）。

@@ -7321,3 +7321,26 @@ translation-language-label = Übersetzen in
 translation-model-label = Modell
 
 keybinds-action-jump-to-oldest-unread = Zur ältesten ungelesenen Nachricht springen
+
+slash-builtin-export = Chatnachrichten in eine Protokolldatei exportieren.
+export-save-title = Chatprotokoll exportieren
+export-running = Chatprotokoll wird exportiert…
+export-invalid-usage = Verwende /export [count|all] mit einer Anzahl von 1 bis 2.000.
+export-error-already-running = Ein Export läuft bereits.
+export-error-forum = Öffne einen Beitrag, um seine Nachrichten zu exportieren.
+export-error-no-history = Du kannst den Verlauf dieser Unterhaltung nicht lesen.
+export-error-disconnected = Verbinde dich vor dem Export mit Discord.
+export-error-load = Nachrichten für den Export konnten nicht geladen werden.
+export-error-invalid-page = Discord hat eine ungültige Nachrichtenseite zurückgegeben.
+export-error-save = Das exportierte Chatprotokoll konnte nicht gespeichert werden.
+export-empty = Keine Nachrichten zum Exportieren.
+export-saved =
+    { $count ->
+        [one] { $count } Nachricht nach { $name } exportiert.
+       *[other] { $count } Nachrichten nach { $name } exportiert.
+    }
+export-saved-truncated =
+    { $count ->
+        [one] { $count } Nachricht nach { $name } exportiert (am Sicherheitslimit gekürzt).
+       *[other] { $count } Nachrichten nach { $name } exportiert (am Sicherheitslimit gekürzt).
+    }

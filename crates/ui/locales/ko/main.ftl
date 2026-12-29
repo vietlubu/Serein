@@ -7253,3 +7253,18 @@ composer-format-underline = 밑줄
 slowmode-immune = 슬로우 모드 제한 없음
 
 keybinds-action-jump-to-oldest-unread = 가장 오래된 읽지 않은 메시지로 이동
+
+slash-builtin-export = 채팅 메시지를 로그 파일로 내보냅니다.
+export-save-title = 채팅 로그 내보내기
+export-running = 채팅 로그 내보내는 중…
+export-invalid-usage = 1부터 2,000 사이의 숫자로 /export [count|all]을 사용하세요.
+export-error-already-running = 내보내기가 이미 실행 중입니다.
+export-error-forum = 메시지를 내보내려면 게시물을 여세요.
+export-error-no-history = 이 대화의 기록을 읽을 수 없습니다.
+export-error-disconnected = 내보내기 전에 Discord에 연결하세요.
+export-error-load = 내보낼 메시지를 불러올 수 없습니다.
+export-error-invalid-page = Discord가 잘못된 메시지 페이지를 반환했습니다.
+export-error-save = 내보낸 채팅 로그를 저장할 수 없습니다.
+export-empty = 내보낼 메시지가 없습니다.
+export-saved = 메시지 { $count }개를 { $name }(으)로 내보냈습니다.
+export-saved-truncated = 메시지 { $count }개를 { $name }(으)로 내보냈습니다(안전 제한으로 잘림).

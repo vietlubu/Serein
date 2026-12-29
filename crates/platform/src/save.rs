@@ -213,6 +213,38 @@ pub fn text_destination(
 	}
 }
 
+/// A save dialog for an exported conversation log (`.log` / `.txt`).
+pub fn log_destination(
+	parent: Arc<winit::window::Window>,
+	title: String,
+	filename: &str,
+	folder: Option<&str>,
+) -> impl std::future::Future<Output = Option<PathBuf>> + Send + 'static {
+	let filename = safe_filename(filename);
+	let dialog = rfd::AsyncFileDialog::new()
+		.set_parent(parent.as_ref())
+		.set_title(title.as_str())
+		.add_filter("Log file", &["log", "txt"])
+		.add_filter("Text file", &["txt"])
+		.add_filter("All files", &["*"]);
+	// Same Linux Zenity fallback handling as `attachment_destination`.
+	let folder = folder.filter(|_| cfg!(target_os = "linux"));
+	let dialog = match folder {
+		Some(folder) => dialog.set_directory(folder),
+		None => dialog,
+	};
+	let initial = match folder {
+		Some(folder) => format!("{folder}/{filename}"),
+		None => filename,
+	};
+	let dialog = dialog.set_file_name(initial).save_file();
+	async move {
+		let file = dialog.await?;
+		drop(parent);
+		Some(file.path().to_owned())
+	}
+}
+
 /// Publish a completed sibling file without replacing a concurrently created destination.
 /// Native exclusive rename also works on volumes that do not support hard links. NTFS-3G on
 /// Linux and FAT/exFAT on macOS refuse it, so those claim the name first.

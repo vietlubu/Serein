@@ -7231,3 +7231,18 @@ translation-language-label = 目标语言
 translation-model-label = 模型
 
 keybinds-action-jump-to-oldest-unread = 跳转到最早的未读消息
+
+slash-builtin-export = 将聊天消息导出为日志文件。
+export-save-title = 导出聊天日志
+export-running = 正在导出聊天日志…
+export-invalid-usage = 请使用 /export [count|all]，数量范围为 1 到 2,000。
+export-error-already-running = 已有导出任务正在进行。
+export-error-forum = 请打开帖子后再导出其消息。
+export-error-no-history = 您无法读取此对话的历史记录。
+export-error-disconnected = 请先连接 Discord 再导出。
+export-error-load = 无法加载用于导出的消息。
+export-error-invalid-page = Discord 返回了无效的消息页。
+export-error-save = 无法保存导出的聊天日志。
+export-empty = 没有可导出的消息。
+export-saved = 已将 { $count } 条消息导出到 { $name }。
+export-saved-truncated = 已将 { $count } 条消息导出到 { $name }（已在安全上限处截断）。

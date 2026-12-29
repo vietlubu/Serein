@@ -5,6 +5,7 @@ pub mod auth;
 pub mod captcha;
 pub mod channel_actions;
 pub mod emoji_frecency;
+pub mod export;
 pub mod fingerprint;
 pub mod forum;
 pub mod game_mentions;
@@ -266,6 +267,13 @@ pub enum Command {
 	SummaryHistory {
 		channel: Id,
 		count: u16,
+		request: u64,
+	},
+	/// `/export`: one bounded page of messages (≤ export::PAGE_LIMIT) of one conversation.
+	ExportHistory {
+		channel: Id,
+		before: Option<Id>,
+		limit: u8,
 		request: u64,
 	},
 	Gifs {
@@ -675,6 +683,11 @@ pub enum Event {
 		request: u64,
 		result: Result<Vec<Message>, auth::Failure>,
 	},
+	ExportHistory {
+		channel: Id,
+		request: u64,
+		result: Result<export::Page, auth::Failure>,
+	},
 	ForumSummaries {
 		request: u64,
 		results: Vec<(Id, Result<model::forum::Summary, auth::Failure>)>,
@@ -973,6 +986,7 @@ pub struct State {
 	pub thread_starter: thread_starter::Starter,
 	pub thread_pane: thread_pane::Pane,
 	pub summary: summary::Summary,
+	pub export: export::Export,
 	pub thread_previews: thread_previews::Previews,
 	pub message_requests: message_requests::Previews,
 	pub search: Option<search::SearchView>,
@@ -1271,6 +1285,7 @@ impl Default for State {
 			thread_starter: Default::default(),
 			thread_pane: Default::default(),
 			summary: Default::default(),
+			export: Default::default(),
 			thread_previews: Default::default(),
 			message_requests: Default::default(),
 			search: None,
@@ -2910,6 +2925,13 @@ impl State {
 			self.apply_summary_history(channel, request, Err(auth::Failure::Capacity));
 			return;
 		}
+		if let Command::ExportHistory {
+			channel, request, ..
+		} = command
+		{
+			self.apply_export_history(channel, request, Err(auth::Failure::Capacity));
+			return;
+		}
 		if let Command::ForumSummaries { channels, request } = command {
 			self.apply_forum_summaries(
 				request,
@@ -3367,6 +3389,7 @@ impl State {
 			self.posts.clear_summaries();
 			self.interactions.reset();
 			self.cancel_summary_read();
+			self.cancel_export_read();
 			self.application_commands.clear();
 			self.local_activities.clear();
 			self.invalidate_messaging_permissions(None);
@@ -3667,6 +3690,14 @@ impl State {
 				result,
 			} => {
 				self.apply_summary_history(channel, request, result);
+				Ok(())
+			}
+			Event::ExportHistory {
+				channel,
+				request,
+				result,
+			} => {
+				self.apply_export_history(channel, request, result);
 				Ok(())
 			}
 			Event::ForumSummaries { request, results } => {
@@ -5204,6 +5235,7 @@ impl State {
 			self.invalidate_members();
 			self.cancel_history();
 			self.cancel_summary_read();
+			self.cancel_export_read();
 		}
 		self.freshness = Freshness::Stale;
 	}
@@ -5440,6 +5472,10 @@ impl Event {
 							+ messages.iter().map(Message::bytes).sum::<usize>()
 					})
 				}
+				Self::ExportHistory { result, .. } => result.as_ref().map_or(0, |page| {
+					page.messages.capacity() * size_of::<Message>()
+						+ page.messages.iter().map(Message::bytes).sum::<usize>()
+				}),
 				Self::ForumSummaries { results, .. } => {
 					results.capacity()
 						* size_of::<(Id, Result<model::forum::Summary, auth::Failure>)>()
@@ -5659,6 +5695,7 @@ impl Event {
 					| Command::MarkAllRead { .. }
 					| Command::Reactions(_)
 					| Command::PollVoters(_)
+					| Command::ExportHistory { .. }
 					| Command::Polls(polls::Request {
 						action: polls::Action::Vote(_) | polls::Action::End | polls::Action::Read,
 						..

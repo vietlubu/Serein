@@ -7423,3 +7423,26 @@ inbox-reminder-invalid = Use the format YYYY-MM-DD HH:MM.
 inbox-reminder-past = Choose a time in the future.
 
 keybinds-action-jump-to-oldest-unread = Jump to oldest unread message
+
+slash-builtin-export = Export chat messages to a log file.
+export-save-title = Export chat log
+export-running = Exporting chat log…
+export-invalid-usage = Use /export [count|all] with a count from 1 to 2,000.
+export-error-already-running = An export is already running.
+export-error-forum = Open a post to export its messages.
+export-error-no-history = You can't read this conversation's history.
+export-error-disconnected = Connect to Discord before exporting.
+export-error-load = Couldn't load messages for the export.
+export-error-invalid-page = Discord returned an invalid message page.
+export-error-save = Couldn't save the exported chat log.
+export-empty = No messages to export.
+export-saved =
+    { $count ->
+        [one] Exported { $count } message to { $name }.
+       *[other] Exported { $count } messages to { $name }.
+    }
+export-saved-truncated =
+    { $count ->
+        [one] Exported { $count } message to { $name } (truncated at safety limit).
+       *[other] Exported { $count } messages to { $name } (truncated at safety limit).
+    }

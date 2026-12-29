@@ -1454,6 +1454,54 @@ impl DiscordApi {
 		}
 		Ok(messages)
 	}
+	/// One bounded history page for `/export`, newest first, capped at `export::MAX_PAGE_BYTES`.
+	async fn export_history_page(
+		&self,
+		channel: Id,
+		before: Option<Id>,
+		limit: u8,
+	) -> Result<client_core::export::Page, Failure> {
+		use client_core::export::{MAX_PAGE_BYTES, PAGE_LIMIT, Page};
+		if channel.0 == 0 || limit == 0 || limit > PAGE_LIMIT {
+			return Err(Failure::Protocol);
+		}
+		let limit_usize = usize::from(limit);
+		let mut path = format!("/channels/{channel}/messages?limit={limit}");
+		if let Some(before) = before {
+			path.push_str(&format!("&before={before}"));
+		}
+		let page: Vec<MessageDto> = decode(&self.request(Method::GET, &path, None).await?)
+			.map_err(|_| Failure::Protocol)?;
+		if page.len() > limit_usize {
+			return Err(Failure::Capacity);
+		}
+		let mut messages = Vec::with_capacity(page.len());
+		let mut message_bytes = 0usize;
+		let mut cursor = before;
+		let mut truncated = false;
+		for message in page.into_iter().map(MessageDto::into_model) {
+			if message.id.0 == 0
+				|| message.channel != channel
+				|| cursor.is_some_and(|b| message.id >= b)
+			{
+				return Err(Failure::Protocol);
+			}
+			let next_message_bytes = message_bytes.saturating_add(message.bytes());
+			let next_vec_bytes = (messages.len() + 1).saturating_mul(size_of::<model::Message>());
+			if next_vec_bytes.saturating_add(next_message_bytes) > MAX_PAGE_BYTES {
+				truncated = true;
+				break;
+			}
+			message_bytes = next_message_bytes;
+			cursor = Some(message.id);
+			messages.push(message);
+		}
+		messages.shrink_to_fit();
+		Ok(Page {
+			messages,
+			truncated,
+		})
+	}
 	/// One bounded 50-message history page, before or after a cursor or at the latest message.
 	async fn history(
 		&self,
@@ -1813,6 +1861,16 @@ impl DiscordApi {
 				channel,
 				request,
 				result: self.summary_history(channel, count).await,
+			},
+			Command::ExportHistory {
+				channel,
+				before,
+				limit,
+				request,
+			} => Event::ExportHistory {
+				channel,
+				request,
+				result: self.export_history_page(channel, before, limit).await,
 			},
 			Command::Pins {
 				channel,
@@ -5296,6 +5354,125 @@ mod tests {
 				assert_eq!(result.err(), Some(Failure::Protocol));
 			}
 		}
+	}
+
+	#[tokio::test]
+	async fn export_history_page_respects_cursor_validation_and_byte_cap() {
+		fn row(id: u64, channel_id: u64, content: &str) -> String {
+			format!(
+				r#"{{"id":"{id}","channel_id":"{channel_id}","author":{{"id":"9","username":"Synthetic"}},"content":"{content}"}}"#
+			)
+		}
+		async fn fetch(
+			path: &'static str,
+			body: String,
+			before: Option<Id>,
+			limit: u8,
+		) -> Result<client_core::export::Page, Failure> {
+			let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+			let mut api = DiscordApi::new(Arc::new(
+				SessionSecret::from_owner_input("SYNTHETIC_EXPORT_TOKEN".into()).unwrap(),
+			))
+			.unwrap();
+			api.base = format!("http://{}", listener.local_addr().unwrap());
+			let server = tokio::spawn(async move {
+				serve(&listener, path, &body).await;
+			});
+			let event = tokio::time::timeout(
+				Duration::from_secs(10),
+				api.execute(Command::ExportHistory {
+					channel: Id(5),
+					before,
+					limit,
+					request: 7,
+				}),
+			)
+			.await
+			.unwrap();
+			server.await.unwrap();
+			let Event::ExportHistory {
+				channel,
+				request,
+				result,
+			} = event
+			else {
+				panic!("ExportHistory");
+			};
+			assert_eq!((channel, request), (Id(5), 7));
+			result
+		}
+
+		// Accepted page with explicit `before` cursor.
+		let ok_body = format!("[{},{}]", row(299, 5, "a"), row(298, 5, "b"));
+		let page = fetch(
+			"/channels/5/messages?limit=50&before=300",
+			ok_body,
+			Some(Id(300)),
+			50,
+		)
+		.await
+		.unwrap();
+		assert!(!page.truncated);
+		assert_eq!(
+			page.messages.iter().map(|m| m.id.0).collect::<Vec<_>>(),
+			vec![299, 298]
+		);
+
+		// Foreign channel rejected.
+		assert_eq!(
+			fetch(
+				"/channels/5/messages?limit=10",
+				format!("[{}]", row(10, 6, "x")),
+				None,
+				10
+			)
+			.await
+			.err(),
+			Some(Failure::Protocol)
+		);
+
+		// Non-decreasing ID relative to `before` cursor rejected.
+		assert_eq!(
+			fetch(
+				"/channels/5/messages?limit=10&before=10",
+				format!("[{}]", row(10, 5, "x")),
+				Some(Id(10)),
+				10
+			)
+			.await
+			.err(),
+			Some(Failure::Protocol)
+		);
+
+		// Over-limit response rejected as Capacity.
+		assert_eq!(
+			fetch(
+				"/channels/5/messages?limit=1",
+				format!("[{},{}]", row(10, 5, "a"), row(9, 5, "b")),
+				None,
+				1
+			)
+			.await
+			.err(),
+			Some(Failure::Capacity)
+		);
+
+		// Rich embeds keep the JSON under the REST response limit while crossing MAX_PAGE_BYTES.
+		let pad = "a".repeat(4_096);
+		let embed = format!(r#"{{"description":"{pad}"}}"#);
+		let embeds = vec![embed; 8].join(",");
+		let mut rows = Vec::new();
+		for id in (1..=100u64).rev() {
+			rows.push(format!(
+				r#"{{"id":"{id}","channel_id":"5","author":{{"id":"9","username":"Synthetic"}},"content":"m","embeds":[{embeds}]}}"#
+			));
+		}
+		let big_body = format!("[{}]", rows.join(","));
+		let truncated_page = fetch("/channels/5/messages?limit=100", big_body, None, 100)
+			.await
+			.unwrap();
+		assert!(truncated_page.truncated);
+		assert!(!truncated_page.messages.is_empty() && truncated_page.messages.len() < 100);
 	}
 }
 

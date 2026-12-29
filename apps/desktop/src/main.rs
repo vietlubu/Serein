@@ -20,6 +20,7 @@ mod credentials;
 mod dm_demo;
 mod downloads;
 mod emoji_upload;
+mod export;
 mod extension_app;
 mod extension_bridge;
 mod extension_data_events;
@@ -1289,6 +1290,8 @@ struct Desktop {
 	diagnostics_save: Option<std::sync::mpsc::Receiver<Option<Result<std::path::PathBuf, ()>>>>,
 	/// The provider selected at submission and the progress of that request.
 	summary: Option<summary::Run>,
+	/// The active `/export` save dialog/write worker once history finishes loading.
+	export: Option<export::Run>,
 	/// The running Globe translation: message, content fingerprint and its answer.
 	translation: Option<(model::Id, u64, translation::Answer)>,
 	translation_key: Option<translation::KeyAnswer>,
@@ -1713,6 +1716,7 @@ fn demo_fetch(command: &Command) -> bool {
 		| Command::MessageRequestPreviews { .. }
 		| Command::ThreadPane { .. }
 		| Command::SummaryHistory { .. }
+		| Command::ExportHistory { .. }
 		| Command::Gifs { .. }
 		| Command::Profile { .. }
 		| Command::GuildTagProfile { .. }
@@ -3150,6 +3154,7 @@ impl Desktop {
 			log_open_refused: false,
 			diagnostics_save: None,
 			summary: None,
+			export: None,
 			translation: None,
 			translation_key: None,
 			ai_models: None,
@@ -3501,6 +3506,106 @@ impl Desktop {
 			)
 		});
 		self.state.finish_summary(run.channel, run.request, result);
+	}
+	/// Drives `/export` pagination, formats loaded history, and saves via the native dialog.
+	fn sync_export(&mut self, ctx: &egui::Context) {
+		while let Some(command) = self.state.take_export_next() {
+			self.command(command);
+		}
+		if let Some(outcome) = self.state.take_export_outcome() {
+			self.export = None;
+			let (level, text) = match outcome {
+				client_core::export::Outcome::Empty => {
+					(ui::design::Level::Info, ui::i18n::translate("export-empty"))
+				}
+				client_core::export::Outcome::Failed(key) => {
+					(ui::design::Level::Error, ui::i18n::translate_if_key(key))
+				}
+			};
+			self.messaging.toasts.push(level, text);
+		}
+		if let Some(loaded) = self.state.take_export_ready() {
+			let now = time::OffsetDateTime::now_utc();
+			let starter = export::thread_starter(&self.state, loaded.channel, loaded.reached_start);
+			let formatted = export::format_log(
+				&self.state,
+				loaded.channel,
+				&loaded.messages,
+				starter,
+				loaded.truncated,
+				now,
+			);
+			let filename = export::default_filename(&self.state, loaded.channel, now);
+			let dialog = platform::save::log_destination(
+				self.window.clone(),
+				ui::i18n::translate("export-save-title"),
+				&filename,
+				self.app_settings.current.save_folder.as_deref(),
+			);
+			let receiver =
+				export::spawn_save(self.runtime.handle(), ctx.clone(), dialog, formatted);
+			self.export = Some(export::Run {
+				generation: self.state.generation,
+				channel: loaded.channel,
+				job: loaded.job,
+				work: export::Work::Saving(receiver),
+			});
+		}
+		let Some(run) = self.export.take() else {
+			return;
+		};
+		if run.generation != self.state.generation
+			|| !self.state.export_running_job(run.channel, run.job)
+		{
+			return;
+		}
+		let export::Work::Saving(receiver) = &run.work;
+		match receiver.try_recv() {
+			Err(std::sync::mpsc::TryRecvError::Empty) => {
+				self.export = Some(run);
+			}
+			Ok(export::SaveOutcome::Cancelled) => {
+				self.state.finish_export(run.channel, run.job, "");
+			}
+			Ok(export::SaveOutcome::Saved {
+				path,
+				count,
+				truncated,
+			}) => {
+				self.state.finish_export(run.channel, run.job, "");
+				let display_name = path
+					.file_name()
+					.map(|name| name.to_string_lossy().into_owned())
+					.unwrap_or_else(|| path.display().to_string());
+				let (level, key) = if truncated {
+					(ui::design::Level::Warning, "export-saved-truncated")
+				} else {
+					(ui::design::Level::Success, "export-saved")
+				};
+				self.messaging.toasts.push(
+					level,
+					ui::i18n::translate_count(key, count, &[("name", &display_name)]),
+				);
+				diagnostics::record(
+					diagnostics::Category::App,
+					diagnostics::Level::Info,
+					"chat log exported",
+				);
+			}
+			Ok(export::SaveOutcome::Failed) | Err(std::sync::mpsc::TryRecvError::Disconnected) => {
+				self.state
+					.finish_export(run.channel, run.job, "export-error-save");
+				self.messaging.toasts.push(
+					ui::design::Level::Error,
+					ui::i18n::translate("export-error-save"),
+				);
+				diagnostics::record(
+					diagnostics::Category::App,
+					diagnostics::Level::Warn,
+					"chat log export not saved",
+				);
+			}
+		}
 	}
 	/// Runs the one Globe translation and API-key change the UI allows in flight.
 	fn sync_translation(&mut self, ctx: &egui::Context) {
@@ -5247,6 +5352,52 @@ impl Desktop {
 						.map(|i| test_support::message(channel.0 + 100 - i, channel))
 						.collect()),
 				},
+				Command::ExportHistory {
+					channel,
+					before,
+					limit,
+					request,
+				} => {
+					let take = usize::from(limit);
+					let messages = if self.state.selected == Some(channel)
+						&& !self.state.timeline.is_empty()
+					{
+						self.state
+							.timeline
+							.iter()
+							.filter(|m| !m.ephemeral && before.is_none_or(|b| m.id < b))
+							.rev()
+							.take(take)
+							.cloned()
+							.collect()
+					} else if let Some(pane) = self
+						.state
+						.thread_pane()
+						.filter(|pane| pane.thread == channel && !pane.messages.is_empty())
+					{
+						pane.messages
+							.iter()
+							.filter(|m| !m.ephemeral && before.is_none_or(|b| m.id < b))
+							.rev()
+							.take(take)
+							.cloned()
+							.collect()
+					} else if before.is_none() {
+						(0..u64::from(limit.min(12)))
+							.map(|i| test_support::message(channel.0 + 100 - i, channel))
+							.collect()
+					} else {
+						Vec::new()
+					};
+					Event::ExportHistory {
+						channel,
+						request,
+						result: Ok(client_core::export::Page {
+							messages,
+							truncated: false,
+						}),
+					}
+				}
 				Command::CreatePost {
 					parent,
 					guild,
@@ -6773,6 +6924,7 @@ impl Desktop {
 					.is_some_and(|read| read >= message)
 			});
 		}
+		self.sync_export(ctx);
 		if persist_timeline
 			&& self.state.freshness == model::Freshness::Fresh
 			&& let Some(channel) = self.state.selected
@@ -8977,6 +9129,7 @@ impl eframe::App for Desktop {
 			for command in commands {
 				self.command(command);
 			}
+			self.sync_export(&ctx);
 			// A click that adopted a hover preload sends no request of its own.
 			self.load_cached_history();
 			if self.messaging.logout_requested {
