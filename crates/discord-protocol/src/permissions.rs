@@ -158,13 +158,21 @@ fn overwrites(rows: Overwrites, user: Id) -> Result<Vec<p::Overwrite>, DecodeErr
 		if row.kind > 1 || !seen.insert((row.kind, row.id)) {
 			return Err(DecodeError);
 		}
-		// Keep every role, including roles not currently assigned to the owner.
+		// Keep every role and own overwrite in full; for other members keep only VIEW_CHANNEL
+		// so channel member-list IDs match Discord without retaining unrelated permission bits.
 		if row.kind == 0 || row.id == user {
 			retained.push(p::Overwrite {
 				id: row.id,
 				kind: row.kind,
 				allow: row.allow.0,
 				deny: row.deny.0,
+			});
+		} else if (row.allow.0 | row.deny.0) & p::VIEW_CHANNEL != 0 {
+			retained.push(p::Overwrite {
+				id: row.id,
+				kind: row.kind,
+				allow: row.allow.0 & p::VIEW_CHANNEL,
+				deny: row.deny.0 & p::VIEW_CHANNEL,
 			});
 		}
 	}
@@ -714,6 +722,7 @@ mod tests {
 	            "channels":[{"id":"4","type":0,"permission_overwrites":[
 	                {"id":"3","type":0,"allow":"0","deny":"2048"},
 	                {"id":"8","type":1,"allow":"8","deny":"0"},
+	                {"id":"11","type":1,"allow":"3072","deny":"0"},
 	                {"id":"9","type":1,"allow":"32768","deny":"0"}]},
 	                {"id":"5","type":0,"flags":131072,"permission_overwrites":[]},
 	                {"id":"6","type":11,"permission_overwrites":[]}]},
@@ -740,9 +749,13 @@ mod tests {
 			assert_eq!(
 				overwrites
 					.iter()
-					.map(|o| (o.kind, o.id))
+					.map(|o| (o.kind, o.id, o.allow, o.deny))
 					.collect::<Vec<_>>(),
-				vec![(0, Id(3)), (1, Id(9))]
+				vec![
+					(0, Id(3), 0, 2048),
+					(1, Id(11), p::VIEW_CHANNEL, 0),
+					(1, Id(9), 32768, 0),
+				]
 			);
 			let known_empty = ready(br#"{"guilds":[{"id":"1","roles":[],"members":[{"user_id":"9","roles":[]}],"channels":[{"id":"2","type":0,"permission_overwrites":[]}]}]}"#,Id(9)).unwrap();
 			assert_eq!(known_empty.guilds[0].roles, Some(Vec::new()));

@@ -101,11 +101,15 @@ pub struct Overwrite {
 }
 // Unofficial list identity observed by discord.py-self (abc.GuildChannel.member_list_id).
 // This hash selects a server list; it never grants permissions.
-pub fn member_list_id(everyone: u128, overwrites: &[Overwrite]) -> Option<String> {
+pub fn member_list_id(everyone: u128, guild: Id, overwrites: &[Overwrite]) -> Option<String> {
 	if overwrites.len() > MAX_OVERWRITES {
 		return None;
 	}
-	if everyone & VIEW_CHANNEL != 0 && !overwrites.iter().any(|o| o.deny & VIEW_CHANNEL != 0) {
+	let everyone_can_view = everyone & (VIEW_CHANNEL | ADMINISTRATOR) != 0
+		|| overwrites
+			.iter()
+			.any(|o| o.kind == 0 && o.id == guild && o.allow & VIEW_CHANNEL != 0);
+	if everyone_can_view && !overwrites.iter().any(|o| o.deny & VIEW_CHANNEL != 0) {
 		return Some("everyone".into());
 	}
 	let mut entries: Vec<_> = overwrites
@@ -330,11 +334,22 @@ mod tests {
 		assert_eq!(murmur3(b""), 0);
 		assert_eq!(murmur3(b"foo"), 0xf6a5c420);
 		assert_eq!(murmur3(b"hello"), 0x248bfa47);
+		let guild = Id(1);
 		assert_eq!(
-			member_list_id(VIEW_CHANNEL, &[]).as_deref(),
+			member_list_id(VIEW_CHANNEL, guild, &[]).as_deref(),
 			Some("everyone")
 		);
-		assert_eq!(member_list_id(0, &[]).as_deref(), Some("0"));
+		assert_eq!(member_list_id(0, guild, &[]).as_deref(), Some("0"));
+		let everyone_allow = Overwrite {
+			id: guild,
+			kind: 0,
+			allow: VIEW_CHANNEL,
+			deny: 0,
+		};
+		assert_eq!(
+			member_list_id(0, guild, &[everyone_allow]).as_deref(),
+			Some("everyone")
+		);
 		let deny = Overwrite {
 			id: Id(5),
 			kind: 0,
@@ -347,16 +362,30 @@ mod tests {
 			allow: VIEW_CHANNEL | (1 << 100),
 			deny: VIEW_CHANNEL,
 		};
+		let member_deny = Overwrite {
+			id: Id(9),
+			kind: 1,
+			allow: 0,
+			deny: VIEW_CHANNEL,
+		};
 		assert_eq!(
-			member_list_id(VIEW_CHANNEL, &[deny, allow]),
+			member_list_id(0, guild, &[allow]),
+			Some(murmur3(b"allow:9").to_string())
+		);
+		assert_eq!(
+			member_list_id(VIEW_CHANNEL, guild, &[member_deny]),
+			Some(murmur3(b"deny:9").to_string())
+		);
+		assert_eq!(
+			member_list_id(VIEW_CHANNEL, guild, &[deny, allow]),
 			Some(murmur3(b"allow:9,deny:5").to_string())
 		);
 		assert_eq!(
-			member_list_id(0, &[allow, deny]),
-			member_list_id(0, &[deny, allow])
+			member_list_id(0, guild, &[allow, deny]),
+			member_list_id(0, guild, &[deny, allow])
 		);
 		assert_eq!(
-			member_list_id(VIEW_CHANNEL, &[deny; MAX_OVERWRITES + 1]),
+			member_list_id(VIEW_CHANNEL, guild, &[deny; MAX_OVERWRITES + 1]),
 			None
 		);
 	}

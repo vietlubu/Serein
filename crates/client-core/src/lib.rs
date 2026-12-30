@@ -772,6 +772,8 @@ pub enum Event {
 		emojis: Vec<CustomEmoji>,
 	},
 	Members(MemberList),
+	/// Replaces the open channel's member list when a reused channel subscription resolves to a different server list.
+	MembersReplaced(MemberList),
 	DirectPresence(Vec<presence::Update>),
 	/// Guild-scoped presence for DM recipients who are not friends.
 	SharedGuildPresence(Vec<presence::Update>),
@@ -4250,65 +4252,14 @@ impl State {
 				Ok(())
 			}
 			Event::Members(list) => {
-				if !self.gateway_connected
-					|| self.freshness == Freshness::Unavailable
-					|| !self.can_view(list.channel)
-					|| self.selected != Some(list.channel)
-					|| self
-						.members
-						.as_ref()
-						.is_none_or(|m| m.request != list.request || m.guild != list.guild)
-				{
+				if !self.apply_members(list, false) {
 					return;
 				}
-				let ranges_left = self.members.as_ref().is_some_and(|current| {
-					!current.ranges.is_empty()
-						&& !list.ranges.is_empty()
-						&& current.ranges != list.ranges
-				});
-				let invalid = list.slots.len() > 200
-					|| list.slots.iter().flatten().any(|slot| match slot {
-						MemberSlot::Person(row) => {
-							!row.valid() || row.roles.len() > model::permissions::MAX_MEMBER_ROLES
-						}
-						MemberSlot::Group(id) => id.is_empty() || id.len() > 32,
-					})
-					|| list.slot_bytes() > 256 * 1024
-					|| list.groups.len() > model::permissions::MAX_ROLES + 2;
-				if invalid {
-					if !ranges_left {
-						self.members.as_mut().unwrap().freshness = Freshness::Unavailable;
-					}
-				} else if ranges_left {
-					if list.freshness == Freshness::Fresh {
-						let protect = self
-							.members
-							.as_ref()
-							.map(|current| current.ranges.clone())
-							.unwrap_or_default();
-						self.member_chunks.merge(&list);
-						self.member_chunks.evict(&protect);
-					}
-				} else {
-					let kept_ranges = self.members.as_ref().map(|m| m.ranges.clone());
-					for slot in list.slots.iter().flatten() {
-						if let MemberSlot::Person(member) = slot {
-							self.timeline.apply_author_membership(
-								member.user.id,
-								&member.roles,
-								member.nick.as_deref(),
-							);
-						}
-					}
-					let mut list = list;
-					if list.ranges.is_empty()
-						&& let Some(ranges) = kept_ranges.filter(|ranges| !ranges.is_empty())
-					{
-						list.ranges = ranges;
-					}
-					self.member_chunks.merge(&list);
-					self.member_chunks.evict(&list.ranges);
-					self.members = Some(list);
+				Ok(())
+			}
+			Event::MembersReplaced(list) => {
+				if !self.apply_members(list, true) {
+					return;
 				}
 				Ok(())
 			}
@@ -5116,6 +5067,73 @@ impl State {
 		}
 		self.enforce_resident_budget();
 	}
+	fn apply_members(&mut self, list: MemberList, replaced: bool) -> bool {
+		if !self.gateway_connected
+			|| self.freshness == Freshness::Unavailable
+			|| !self.can_view(list.channel)
+			|| self.selected != Some(list.channel)
+			|| self
+				.members
+				.as_ref()
+				.is_none_or(|m| m.request != list.request || m.guild != list.guild)
+		{
+			return false;
+		}
+		let ranges_left = self.members.as_ref().is_some_and(|current| {
+			!current.ranges.is_empty() && !list.ranges.is_empty() && current.ranges != list.ranges
+		});
+		let invalid = list.slots.len() > 200
+			|| list.slots.iter().flatten().any(|slot| match slot {
+				MemberSlot::Person(row) => {
+					!row.valid() || row.roles.len() > model::permissions::MAX_MEMBER_ROLES
+				}
+				MemberSlot::Group(id) => id.is_empty() || id.len() > 32,
+			})
+			|| list.slot_bytes() > 256 * 1024
+			|| list.groups.len() > model::permissions::MAX_ROLES + 2;
+		if invalid {
+			if !ranges_left {
+				self.members.as_mut().unwrap().freshness = Freshness::Unavailable;
+			}
+		} else if ranges_left {
+			if replaced {
+				self.member_chunks.clear();
+			}
+			if list.freshness == Freshness::Fresh {
+				let protect = self
+					.members
+					.as_ref()
+					.map(|current| current.ranges.clone())
+					.unwrap_or_default();
+				self.member_chunks.merge(&list);
+				self.member_chunks.evict(&protect);
+			}
+		} else {
+			if replaced {
+				self.member_chunks.clear();
+			}
+			let kept_ranges = self.members.as_ref().map(|m| m.ranges.clone());
+			for slot in list.slots.iter().flatten() {
+				if let MemberSlot::Person(member) = slot {
+					self.timeline.apply_author_membership(
+						member.user.id,
+						&member.roles,
+						member.nick.as_deref(),
+					);
+				}
+			}
+			let mut list = list;
+			if list.ranges.is_empty()
+				&& let Some(ranges) = kept_ranges.filter(|ranges| !ranges.is_empty())
+			{
+				list.ranges = ranges;
+			}
+			self.member_chunks.merge(&list);
+			self.member_chunks.evict(&list.ranges);
+			self.members = Some(list);
+		}
+		true
+	}
 	fn invalidate_members(&mut self) {
 		self.member_search = Default::default();
 		self.member_request = self.member_request.wrapping_add(1);
@@ -5614,7 +5632,7 @@ impl Event {
 								+ rows.iter().map(Member::bytes).sum::<usize>()
 						})
 				}
-				Self::Members(list) => {
+				Self::Members(list) | Self::MembersReplaced(list) => {
 					list.slots.capacity() * size_of::<Option<MemberSlot>>()
 						+ list.slot_bytes()
 						+ list
@@ -7679,13 +7697,39 @@ mod tests {
 				slots: vec![None; 100],
 				ranges: vec![[0, 99]],
 				freshness: Freshness::Loading,
-				..kept
+				..kept.clone()
 			}),
 		);
 		match state.member_slot(0) {
 			Some(MemberSlot::Person(member)) => assert_eq!(member.nick.as_deref(), Some("Kept")),
 			_ => panic!("a loading snapshot for the open range keeps the cached row"),
 		}
+		let replacement = MemberList {
+			start: 0,
+			slots: vec![Some(MemberSlot::Person(Member {
+				roles: vec![],
+				user,
+				nick: Some("Replaced".into()),
+				status: None,
+				custom_status: None,
+				activities: vec![],
+				clients: model::ClientPlatforms::default(),
+			}))],
+			ranges: vec![[0, 99]],
+			freshness: Freshness::Fresh,
+			..kept
+		};
+		apply(&mut state, Event::MembersReplaced(replacement));
+		match state.member_slot(0) {
+			Some(MemberSlot::Person(member)) => {
+				assert_eq!(member.nick.as_deref(), Some("Replaced"))
+			}
+			_ => panic!("replacement snapshot must update the open range"),
+		}
+		assert!(
+			state.member_slot(100).is_none(),
+			"Event::MembersReplaced must drop cached off-viewport chunks from the previous channel"
+		);
 	}
 
 	#[test]

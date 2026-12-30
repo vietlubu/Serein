@@ -2479,3 +2479,91 @@ fn thread_mentions_keep_parent_members_after_leaving_the_parent_list() {
 	state.select(Id(21));
 	assert_eq!(kept(&state), [Id(77)]);
 }
+
+#[test]
+fn private_channels_with_different_other_user_view_overwrites_switch_member_lists() {
+	let mut state = state();
+	let mut ch21 = channel(21, 0, None);
+	ch21.member_list_id = None;
+	state.channels.push(ch21);
+	let deny_everyone = p::Overwrite {
+		id: Id(10),
+		kind: 0,
+		allow: 0,
+		deny: p::VIEW_CHANNEL,
+	};
+	for (channel_id, other_user) in [(Id(20), Id(50)), (Id(21), Id(51))] {
+		permission(
+			&mut state,
+			PermissionEvent::Channel {
+				channel: channel_id,
+				guild: Some(Id(10)),
+				overwrites: Patch::Value(vec![
+					deny_everyone,
+					p::Overwrite {
+						id: other_user,
+						kind: 1,
+						allow: p::VIEW_CHANNEL,
+						deny: 0,
+					},
+				]),
+			},
+		);
+	}
+	// Make our own account an administrator so both channels are viewable.
+	permission(
+		&mut state,
+		PermissionEvent::Role {
+			guild: Id(10),
+			role: p::Role {
+				id: Id(10),
+				bits: p::ADMINISTRATOR,
+				name: String::new(),
+				color: 0,
+				secondary_color: None,
+				tertiary_color: None,
+				position: 0,
+				hoist: false,
+				managed: false,
+			},
+		},
+	);
+	let id_20 = state
+		.channel(Id(20))
+		.and_then(|c| state.member_list_id(c))
+		.expect("list id for channel 20");
+	let id_21 = state
+		.channel(Id(21))
+		.and_then(|c| state.member_list_id(c))
+		.expect("list id for channel 21");
+	assert_ne!(id_20, id_21);
+
+	let Some(Command::Members {
+		request: first_req,
+		list_id: Some(first_list),
+		..
+	}) = state.request_members()
+	else {
+		panic!("expected member request for channel 20");
+	};
+	assert_eq!(first_list, id_20);
+	let mut loaded = state.members.clone().unwrap();
+	loaded.freshness = Freshness::Fresh;
+	apply(&mut state, Event::Members(loaded));
+
+	state.select(Id(21));
+	assert!(
+		state.members.is_none(),
+		"switching to a channel with different user VIEW_CHANNEL overwrites must retire the old list"
+	);
+	let Some(Command::Members {
+		request: second_req,
+		list_id: Some(second_list),
+		..
+	}) = state.request_members()
+	else {
+		panic!("expected member request for channel 21");
+	};
+	assert_ne!(second_req, first_req);
+	assert_eq!(second_list, id_21);
+}

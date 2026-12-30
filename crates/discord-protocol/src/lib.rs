@@ -1120,7 +1120,7 @@ impl Ready {
 							let list_id = everyone.and_then(|permissions| {
 								c.permission_overwrites
 									.as_ref()
-									.and_then(|o| member_list_id(permissions, o))
+									.and_then(|o| member_list_id(permissions, g.id, o))
 							});
 							let mut channel = c.into_model();
 							channel.member_list_id = list_id;
@@ -2201,12 +2201,14 @@ pub struct RoleDto {
 #[derive(Deserialize)]
 pub struct Overwrite {
 	pub id: Id,
+	#[serde(rename = "type", default)]
+	pub kind: u8,
 	#[serde(deserialize_with = "lossy::text_or_number")]
 	pub allow: String,
 	#[serde(deserialize_with = "lossy::text_or_number")]
 	pub deny: String,
 }
-fn member_list_id(everyone: u128, overwrites: &[Overwrite]) -> Option<String> {
+fn member_list_id(everyone: u128, guild: Id, overwrites: &[Overwrite]) -> Option<String> {
 	if overwrites.len() > model::permissions::MAX_OVERWRITES {
 		return None;
 	}
@@ -2215,13 +2217,13 @@ fn member_list_id(everyone: u128, overwrites: &[Overwrite]) -> Option<String> {
 		.map(|o| {
 			Some(model::permissions::Overwrite {
 				id: o.id,
-				kind: 0, // List identity uses IDs and view bits, regardless of overwrite kind.
+				kind: o.kind,
 				allow: o.allow.parse::<u128>().ok()?,
 				deny: o.deny.parse::<u128>().ok()?,
 			})
 		})
 		.collect::<Option<Vec<_>>>()?;
-	model::permissions::member_list_id(everyone, &overwrites)
+	model::permissions::member_list_id(everyone, guild, &overwrites)
 }
 #[derive(Deserialize)]
 pub struct MemberDto {
@@ -2707,13 +2709,15 @@ mod member_tests {
 				.count(),
 			128
 		);
-		assert_eq!(member_list_id(1024, &[]), Some("everyone".into()));
-		assert_eq!(member_list_id(0, &[]), Some("0".into()));
+		assert_eq!(member_list_id(1024, Id(1), &[]), Some("everyone".into()));
+		assert_eq!(member_list_id(0, Id(1), &[]), Some("0".into()));
 		assert_eq!(
 			member_list_id(
 				1024 | (1 << 100),
+				Id(1),
 				&[Overwrite {
 					id: Id(5),
+					kind: 0,
 					allow: (1u128 << 100).to_string(),
 					deny: "0".into(),
 				}]
@@ -2722,15 +2726,21 @@ mod member_tests {
 		);
 		let deny = Overwrite {
 			id: Id(5),
+			kind: 0,
 			allow: "0".into(),
 			deny: "1024".into(),
 		};
-		assert_ne!(member_list_id(1024, &[deny]), Some("everyone".into()));
+		assert_ne!(
+			member_list_id(1024, Id(1), &[deny]),
+			Some("everyone".into())
+		);
 		assert!(
 			member_list_id(
 				1024,
+				Id(1),
 				&[Overwrite {
 					id: Id(5),
+					kind: 0,
 					allow: "0".into(),
 					deny: "invalid".into()
 				}]

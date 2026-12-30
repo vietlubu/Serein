@@ -91,7 +91,7 @@ impl Changes {
 			{
 				changes.0[1] = true
 			}
-			Event::Members(members)
+			Event::Members(members) | Event::MembersReplaced(members)
 				if state.selected == Some(members.channel)
 					&& state.member_request == members.request =>
 			{

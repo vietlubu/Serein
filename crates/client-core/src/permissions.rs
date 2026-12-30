@@ -673,7 +673,7 @@ impl State {
 			.as_ref()?
 			.iter()
 			.find(|role| role.id == guild_id)?;
-		p::member_list_id(everyone.bits, metadata.overwrites.as_deref()?)
+		p::member_list_id(everyone.bits, guild_id, metadata.overwrites.as_deref()?)
 	}
 
 	pub fn permission(&self, channel: Id, bits: u128) -> Option<bool> {

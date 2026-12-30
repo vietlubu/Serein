@@ -119,6 +119,7 @@ impl State {
 				| Event::ReadState(_)
 				| Event::Reactions(_)
 				| Event::Members(_)
+				| Event::MembersReplaced(_)
 				| Event::Voice(_)
 		) {
 			revisions.catalog_skipped = revisions.catalog_skipped.wrapping_add(1);
@@ -126,7 +127,7 @@ impl State {
 		}
 		let metadata_unchanged = matches!(
 			event,
-			Event::Patch(_) | Event::Reactions(_) | Event::Members(_)
+			Event::Patch(_) | Event::Reactions(_) | Event::Members(_) | Event::MembersReplaced(_)
 		);
 		if metadata_unchanged || guild_message {
 			revisions.channels_skipped = revisions.channels_skipped.wrapping_add(1);

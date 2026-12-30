@@ -746,6 +746,13 @@ fn subscription_packet(
 	Frame::Text(serde_json::json!({"op":37,"d":{"subscriptions":{guild.to_string():{"typing":typing,"threads":true,"activities":true,"member_updates":false,"members":[],"channels":channels,"thread_member_lists":threads}}}}).to_string().into())
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum MemberApply {
+	Ignored,
+	Updated,
+	Replaced,
+}
+
 #[derive(Clone)]
 struct ActiveMembers {
 	subscription: MemberSubscription,
@@ -754,6 +761,8 @@ struct ActiveMembers {
 	lazy: bool,
 	synced: bool,
 	awaiting_sync: bool,
+	/// True after switching channels under a reused list ID until the service sends a SYNC.
+	channel_switched: bool,
 	/// Consecutive stalled-subscription resets; spaces out further resets.
 	retries: u32,
 	/// Identity Discord actually replied with when it differs from the computed one.
@@ -929,6 +938,7 @@ impl ActiveMembers {
 			lazy,
 			synced: false,
 			awaiting_sync: true,
+			channel_switched: false,
 			retries: 0,
 			wire_list: None,
 			total: 0,
@@ -948,30 +958,49 @@ impl ActiveMembers {
 		Duration::from_secs(15 << self.retries.min(3))
 	}
 	/// The computed list identity is unofficial and built from locally cached permissions.
-	/// Until this subscription first synchronizes, a populated SYNC over its viewport in the
-	/// same server, from no list this connection recently left, is the list Discord chose.
-	fn adopt_list(&mut self, update: &MemberUpdate, retired: &[RetiredList]) -> bool {
+	/// Before the first SYNC, or after switching channels under a reused list ID, a covering
+	/// SYNC in the same server identifies the list Discord chose.
+	fn can_adopt(&self, update: &MemberUpdate, retired: &[RetiredList]) -> bool {
 		if self.subscription.thread
-			|| self.synced
+			|| (self.synced && !self.channel_switched)
 			|| update.guild_id != self.subscription.guild
 			|| update.id == self.list_id()
 			|| update.id.is_empty()
 			|| update.id.len() > 32
-			|| retired.iter().any(|(guild, id, wire)| {
-				*guild == update.guild_id
-					&& (*id == update.id || wire.as_deref() == Some(update.id.as_str()))
-			}) {
+			|| (!self.synced
+				&& retired.iter().any(|(guild, id, wire)| {
+					*guild == update.guild_id
+						&& (*id == update.id || wire.as_deref() == Some(update.id.as_str()))
+				})) {
 			return false;
 		}
 		let (start, end) = (self.start, self.span_end());
-		let covers = update.ops.iter().any(|op| {
+		update.ops.iter().any(|op| {
 			matches!(op, MemberOp::Sync { range: [from, to], items }
-				if !items.is_empty() && *from <= end && *to >= start)
-		});
-		if covers {
-			self.wire_list = Some(update.id.clone());
+				if *from <= *to
+					&& *from <= end
+					&& *to >= start
+					&& (!items.is_empty()
+						|| update.member_count == Some(0)
+						|| (self.channel_switched
+							&& (update.groups.is_some() || update.member_count.is_some()))))
+		})
+	}
+	fn adopt_list(&mut self, update: &MemberUpdate, retired: &[RetiredList]) -> bool {
+		if !self.can_adopt(update, retired) {
+			return false;
 		}
-		covers
+		if self.synced {
+			self.slots.fill(None);
+			self.groups.clear();
+			self.total = 0;
+			self.clear_presence();
+			self.synced = false;
+			self.awaiting_sync = true;
+		}
+		self.wire_list = Some(update.id.clone());
+		self.channel_switched = false;
+		true
 	}
 	/// Sheds rich activity details from the far end first, then far rows, so an unusually
 	/// heavy page still shows its people instead of failing the byte budget.
@@ -1078,6 +1107,30 @@ impl ActiveMembers {
 			ranges: self.subscription.ranges.clone(),
 		}
 	}
+	fn apply_gateway_update(
+		&mut self,
+		update: MemberUpdate,
+		retired: &[RetiredList],
+	) -> Result<MemberApply, Failure> {
+		// Stage onto a clone so a malformed reply cannot erase the previous valid list.
+		let mut next = self.clone();
+		let was_synced = next.synced;
+		let adopted = next.adopt_list(&update, retired);
+		if next.subscription.thread
+			|| update.guild_id != next.subscription.guild
+			|| update.id != next.list_id()
+		{
+			return Ok(MemberApply::Ignored);
+		}
+		next.apply_update(update)?;
+		*self = next;
+		Ok(if adopted && was_synced {
+			MemberApply::Replaced
+		} else {
+			MemberApply::Updated
+		})
+	}
+	#[cfg(any(test, debug_assertions))]
 	fn update(&mut self, update: MemberUpdate) -> Result<bool, Failure> {
 		if self.subscription.thread
 			|| update.guild_id != self.subscription.guild
@@ -1140,6 +1193,7 @@ impl ActiveMembers {
 					}
 					self.synced = true;
 					self.awaiting_sync = false;
+					self.channel_switched = false;
 					self.retries = 0;
 				}
 				MemberOp::Invalidate {
@@ -1937,11 +1991,17 @@ async fn run_session(
 						// Channels with the same list identity share the existing SYNC.
 						// A new viewport still has to move the stored span, or the next
 						// snapshot keeps the previous hundred slots under the new ranges.
+						let switched_channel = !subscription.thread
+							&& !active.subscription.thread
+							&& active.subscription.channel != subscription.channel;
 						if !subscription.thread
 							&& !active.subscription.thread
 							&& active.subscription.ranges != subscription.ranges
 						{
 							active.retarget_ranges(subscription.ranges.clone());
+						}
+						if switched_channel {
+							active.channel_switched = true;
 						}
 						active.subscription = subscription;
 						active.clear_presence();
@@ -2434,7 +2494,10 @@ async fn run_session(
 												if let Ok(scope) = decode::<Scope>(packet.d.get().as_bytes())
 													&& (scope.guild_id != active.subscription.guild || scope.id != active.list_id()) { continue; }
 											}
-											if let Ok(update) = &decoded && active.adopt_list(update, &retired_lists) {
+											let will_adopt = decoded
+												.as_ref()
+												.is_ok_and(|update| active.can_adopt(update, &retired_lists));
+											if will_adopt {
 												member_diagnostics.record("reply list identity differs from the computed one; following the service");
 											}
 											if let Ok(update) = &decoded && update.ops.iter().any(|op| match op {
@@ -2446,14 +2509,15 @@ async fn run_session(
 											}
 											match &decoded {
 												Err(_) => member_diagnostics.record("reply decode failed: unsupported member payload"),
-												Ok(update) if update.guild_id != active.subscription.guild || update.id != active.list_id() => member_diagnostics.record("reply ignored: different guild or list identity"),
+												Ok(update) if !will_adopt && (update.guild_id != active.subscription.guild || update.id != active.list_id()) => member_diagnostics.record("reply ignored: different guild or list identity"),
 												Ok(update) if update.ops.iter().any(|op| matches!(op, MemberOp::Sync {items, ..} if !items.is_empty())) => member_diagnostics.record("reply: populated SYNC received"),
 												Ok(update) if update.ops.iter().any(|op| matches!(op, MemberOp::Sync {items, ..} if items.is_empty())) => member_diagnostics.record("reply: empty SYNC received"),
 												Ok(_) => member_diagnostics.record("reply: incremental operations only; no SYNC"),
 											}
-											match decoded.map_err(|_|Failure::Protocol).and_then(|update|active.update(update)) {
-												Ok(true)=>{member_diagnostics.record(if active.synced {"snapshot synchronized"} else {"snapshot still awaiting populated SYNC"});let freshness=if active.synced && !active.awaiting_sync {Freshness::Fresh}else{Freshness::Loading};emit(Event::Members(active.snapshot(freshness)))?;if active.awaiting_sync {members_deadline.get_or_insert(Instant::now()+Duration::from_secs(15));} else {members_deadline=None;}},
-												Ok(false)=>{},
+											match decoded.map_err(|_|Failure::Protocol).and_then(|update|active.apply_gateway_update(update, &retired_lists)) {
+												Ok(MemberApply::Updated)=>{member_diagnostics.record(if active.synced {"snapshot synchronized"} else {"snapshot still awaiting populated SYNC"});let freshness=if active.synced && !active.awaiting_sync {Freshness::Fresh}else{Freshness::Loading};emit(Event::Members(active.snapshot(freshness)))?;if active.awaiting_sync {members_deadline.get_or_insert(Instant::now()+Duration::from_secs(15));} else {members_deadline=None;}},
+												Ok(MemberApply::Replaced)=>{member_diagnostics.record(if active.synced {"snapshot replaced with service list"} else {"snapshot replaced; awaiting populated SYNC"});let freshness=if active.synced && !active.awaiting_sync {Freshness::Fresh}else{Freshness::Loading};emit(Event::MembersReplaced(active.snapshot(freshness)))?;if active.awaiting_sync {members_deadline.get_or_insert(Instant::now()+Duration::from_secs(15));} else {members_deadline=None;}},
+												Ok(MemberApply::Ignored)=>{},
 												Err(_)=>{member_diagnostics.record("member update rejected; retaining last valid snapshot and scheduling retry");active.awaiting_sync=true;let freshness=if active.synced {Freshness::Stale}else{Freshness::Loading};emit(Event::Members(active.snapshot(freshness)))?;members_deadline.get_or_insert(Instant::now()+Duration::from_secs(15));}
 											}
 										}
@@ -4940,6 +5004,208 @@ mod member_tests {
 			requests.lock().unwrap()[..3],
 			[json!([[0, 99]]), json!([[100, 199]]), json!([[0, 99]])]
 		);
+	}
+
+	#[test]
+	fn synced_list_repoints_only_after_channel_switch_and_is_atomic() {
+		let mut list = ActiveMembers::new(MemberSubscription {
+			thread: false,
+			guild: Id(1),
+			channel: Id(2),
+			request: 7,
+			list_id: "shared".into(),
+			ranges: vec![[0, 99]],
+		});
+		let sync = |id: &str, user_id: &str, group: &str| {
+			decode::<MemberUpdate>(
+				json!({
+					"guild_id": "1",
+					"id": id,
+					"member_count": 1,
+					"groups": [{"id": group, "count": 1}],
+					"ops": [{"op": "SYNC", "range": [0, 99], "items": [{"member": {"user": {"id": user_id, "username": "Synthetic"}}}]}]
+				})
+				.to_string()
+				.as_bytes(),
+			)
+			.unwrap()
+		};
+		let retired = [(Id(1), "list_b".to_owned(), None)];
+		assert_eq!(
+			list.apply_gateway_update(sync("list_a", "10", "online"), &retired)
+				.unwrap(),
+			MemberApply::Updated
+		);
+		assert!(list.synced && list.list_id() == "list_a");
+		assert_eq!(
+			list.apply_gateway_update(sync("list_b", "20", "offline"), &retired)
+				.unwrap(),
+			MemberApply::Ignored,
+			"synced list must ignore another list id without a channel switch"
+		);
+
+		list.channel_switched = true;
+		let malformed = decode::<MemberUpdate>(
+			json!({
+				"guild_id": "1",
+				"id": "list_b",
+				"ops": [{"op": "SYNC", "range": [99, 0], "items": []}]
+			})
+			.to_string()
+			.as_bytes(),
+		)
+		.unwrap();
+		assert_eq!(
+			list.apply_gateway_update(malformed, &retired).unwrap(),
+			MemberApply::Ignored
+		);
+		let malformed_covering = decode::<MemberUpdate>(
+			json!({
+				"guild_id": "1",
+				"id": "list_b",
+				"member_count": 0,
+				"ops": [
+					{"op": "SYNC", "range": [0, 99], "items": []},
+					{"op": "SYNC", "range": [9, 1], "items": []}
+				]
+			})
+			.to_string()
+			.as_bytes(),
+		)
+		.unwrap();
+		assert!(
+			list.apply_gateway_update(malformed_covering, &retired)
+				.is_err()
+		);
+		assert!(
+			list.synced
+				&& list.channel_switched
+				&& list.list_id() == "list_a"
+				&& person(&list, 0).user.id == Id(10),
+			"failed replacement must leave the previous snapshot intact"
+		);
+
+		assert_eq!(
+			list.apply_gateway_update(sync("list_b", "20", "offline"), &retired)
+				.unwrap(),
+			MemberApply::Replaced
+		);
+		assert!(list.synced && !list.channel_switched);
+		assert_eq!(list.list_id(), "list_b");
+		assert_eq!(list.groups, vec![("offline".into(), 1)]);
+		assert_eq!(person(&list, 0).user.id, Id(20));
+	}
+
+	#[tokio::test]
+	async fn reused_channel_subscription_switches_between_distinct_service_lists() {
+		let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+		let endpoint = format!("ws://{}/", listener.local_addr().unwrap());
+		let sub = |channel: u64| MemberSubscription {
+			thread: false,
+			guild: Id(1),
+			channel: Id(channel),
+			request: 7,
+			list_id: "shared".into(),
+			ranges: vec![[0, 99]],
+		};
+		let (selection, receive) = watch::channel(Some(sub(10)));
+		let server = tokio::spawn(async move {
+			let mut socket = synthetic_gateway(listener).await;
+			let mut typing = false;
+			while let Some(Ok(Frame::Text(text))) = socket.next().await {
+				let packet: serde_json::Value = serde_json::from_str(&text).unwrap();
+				if packet["op"] == 40 {
+					let _ = socket
+						.send(Frame::Text(json!({"op":11,"d":null}).to_string().into()))
+						.await;
+					continue;
+				}
+				let channels = &packet["d"]["subscriptions"]["1"]["channels"];
+				if channels == &json!({}) {
+					typing = true;
+					continue;
+				}
+				if !typing {
+					continue;
+				}
+				let (id, user_id) = if channels.get("10").is_some() {
+					("list_a", "100")
+				} else if channels.get("11").is_some() {
+					("list_b", "200")
+				} else {
+					continue;
+				};
+				let _ = socket
+					.send(Frame::Text(
+						json!({
+							"op": 0,
+							"t": "GUILD_MEMBER_LIST_UPDATE",
+							"s": 2,
+							"d": {
+								"guild_id": "1",
+								"id": id,
+								"member_count": 1,
+								"ops": [{"op": "SYNC", "range": [0, 99], "items": [{"member": {"user": {"id": user_id, "username": "Synthetic"}}}]}]
+							}
+						})
+						.to_string()
+						.into(),
+					))
+					.await;
+			}
+		});
+		let stage = std::cell::Cell::new(0u8);
+		let (done, finished) = tokio::sync::oneshot::channel();
+		let done = std::cell::Cell::new(Some(done));
+		let client = run_inner(
+			Arc::new(SessionSecret::from_owner_input("synthetic-owner-session".into()).unwrap()),
+			"wss://gateway.discord.gg/".into(),
+			receive,
+			mpsc::channel(1).1,
+			None,
+			|event| {
+				match event {
+					Event::Members(list)
+						if stage.get() == 0
+							&& list.channel == Id(10)
+							&& list.freshness == Freshness::Fresh =>
+					{
+						assert_eq!(person_snap(&list, 0).user.id, Id(100));
+						stage.set(1);
+						selection.send(Some(sub(11))).unwrap();
+					}
+					Event::MembersReplaced(list)
+						if stage.get() == 1
+							&& list.channel == Id(11)
+							&& list.freshness == Freshness::Fresh =>
+					{
+						assert_eq!(person_snap(&list, 0).user.id, Id(200));
+						stage.set(2);
+						selection.send(Some(sub(10))).unwrap();
+					}
+					Event::MembersReplaced(list)
+						if stage.get() == 2
+							&& list.channel == Id(10)
+							&& list.freshness == Freshness::Fresh =>
+					{
+						assert_eq!(person_snap(&list, 0).user.id, Id(100));
+						stage.set(3);
+						if let Some(done) = done.take() {
+							let _ = done.send(());
+						}
+					}
+					_ => {}
+				}
+				Ok(())
+			},
+			Some(&endpoint),
+		);
+		let loaded = tokio::select! {
+			result = client => Err(format!("gateway stopped: {result:?}")),
+			loaded = timeout(Duration::from_secs(5), finished) => loaded.map_err(|_| "channel switch did not replace the member list".to_owned()),
+		};
+		server.abort();
+		loaded.unwrap().unwrap();
 	}
 }
 
