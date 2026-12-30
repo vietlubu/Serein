@@ -15,6 +15,12 @@ pub enum AgentConfirmKind {
 		starter_message: Option<Id>,
 		private: bool,
 	},
+	Forward {
+		source_channel: Id,
+		source_label: String,
+		message_id: Id,
+		preview: Option<String>,
+	},
 }
 
 pub struct AgentConfirmPrompt {
@@ -50,6 +56,12 @@ pub(crate) fn show_confirm_modal(
 			"agent-control-confirm-thread-subtitle",
 			icons::Icon::Thread,
 			"agent-control-confirm-thread-create",
+		),
+		AgentConfirmKind::Forward { .. } => (
+			"agent-control-confirm-forward-heading",
+			"agent-control-confirm-forward-subtitle",
+			icons::Icon::ArrowRight,
+			"agent-control-confirm-forward-action",
 		),
 	};
 	let modal = dialog::Dialog::new(
@@ -200,6 +212,84 @@ pub(crate) fn show_confirm_modal(
 							.selectable(true),
 						);
 					});
+				}
+				AgentConfirmKind::Forward {
+					source_channel,
+					source_label,
+					message_id,
+					preview,
+				} => {
+					design::notice(
+						ui,
+						design::Level::Warning,
+						"agent-control-confirm-forward-warning",
+					);
+					design::card(ui, |ui| {
+						ui.label(
+							RichText::new(crate::i18n::translate(
+								"agent-control-confirm-forward-source",
+							))
+							.size(12.0)
+							.color(colors.muted),
+						);
+						ui.label(
+							RichText::new(source_label)
+								.size(14.0)
+								.strong()
+								.color(colors.text_strong),
+						);
+						ui.label(
+							RichText::new(source_channel.to_string())
+								.size(11.0)
+								.monospace()
+								.color(colors.muted),
+						);
+						ui.label(
+							RichText::new(crate::i18n::translate_args(
+								"agent-control-confirm-forward-message",
+								&[("id", &message_id.to_string())],
+							))
+							.size(12.0)
+							.color(colors.muted),
+						);
+					});
+					design::card(ui, |ui| {
+						ui.label(
+							RichText::new(crate::i18n::translate(
+								"agent-control-confirm-destination",
+							))
+							.size(12.0)
+							.color(colors.muted),
+						);
+						ui.label(
+							RichText::new(&prompt.destination_label)
+								.size(14.0)
+								.strong()
+								.color(colors.text_strong),
+						);
+						ui.label(
+							RichText::new(prompt.channel.to_string())
+								.size(11.0)
+								.monospace()
+								.color(colors.muted),
+						);
+					});
+					if !prompt.can_execute {
+						design::notice(
+							ui,
+							design::Level::Error,
+							"agent-control-confirm-forward-unavailable",
+						);
+					}
+					if let Some(text) = preview {
+						design::card(ui, |ui| {
+							ui.add(
+								egui::Label::new(RichText::new(text).color(colors.text_strong))
+									.wrap()
+									.selectable(true),
+							);
+						});
+					}
 				}
 			}
 		});

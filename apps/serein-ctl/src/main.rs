@@ -2,10 +2,11 @@
 
 use agent_ipc::{
 	ChannelFilter, ChannelsParams, CreateThreadParams, CreateThreadStatus, DEFAULT_SEND_TIMEOUT_MS,
-	DEFAULT_WAIT_TIMEOUT_MS, Endpoint, ErrorCode, InboxParams, MAX_CHANNELS_LIMIT, MAX_INBOX_LIMIT,
-	MAX_MESSAGES_LIMIT, MAX_SEND_TEXT_BYTES, MAX_SEND_TIMEOUT_MS, MAX_WAIT_CHANNELS,
-	MAX_WAIT_TIMEOUT_MS, MIN_SEND_TIMEOUT_MS, MIN_WAIT_TIMEOUT_MS, MessagesParams, Method, Request,
-	Response, ResponseData, SendParams, SendStatus, WaitParams, parse_snowflake,
+	DEFAULT_WAIT_TIMEOUT_MS, Endpoint, ErrorCode, ForwardParams, InboxParams, MAX_CHANNELS_LIMIT,
+	MAX_INBOX_LIMIT, MAX_MESSAGES_LIMIT, MAX_SEND_TEXT_BYTES, MAX_SEND_TIMEOUT_MS,
+	MAX_WAIT_CHANNELS, MAX_WAIT_TIMEOUT_MS, MIN_SEND_TIMEOUT_MS, MIN_WAIT_TIMEOUT_MS,
+	MessagesParams, Method, Request, Response, ResponseData, SendParams, SendStatus, WaitParams,
+	parse_snowflake,
 };
 use std::{ffi::OsString, io::Read, process::ExitCode, time::Duration};
 
@@ -29,6 +30,7 @@ COMMANDS:
     messages <channel_id> [--limit <1..50>] [--after <id>] [--before <id>]
     wait [--channel <id>]... [--after <id>] [--mentions-only] [--timeout <secs>]
     send <channel_id> (--text <text> | --stdin) [--reply-to <id>] [--timeout <secs>]
+    forward <from_channel_id> <message_id> --to <channel_id> [--timeout <secs>]
     thread create <channel_id> --name <name> [--message <id>] [--private] [--timeout <secs>]
 
 OPTIONS:
@@ -37,12 +39,12 @@ OPTIONS:
     -V, --version     Print version
 
 EXIT CODES:
-    0  Success (including wait timed_out: true, send sent, and thread create created)
+    0  Success (including wait timed_out: true, send/forward sent, and thread create created)
     1  Other error
     2  Invalid arguments
     3  Serein unreachable or local control disabled
     4  Denied, rejected by user, or confirmation timed out
-    5  Non-retryable send or thread create outcome (needs_verification, throttled, unknown)
+    5  Non-retryable write outcome (needs_verification, throttled, unknown)
 ";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -327,6 +329,60 @@ fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
 				client_timeout,
 			)
 		}
+		"forward" => {
+			let from_channel = iter
+				.next()
+				.ok_or_else(|| "Missing <from_channel_id> for forward".to_owned())?;
+			if from_channel == "-h" || from_channel == "--help" {
+				return Ok(Parsed::Help);
+			}
+			if parse_snowflake(&from_channel).is_none() {
+				return Err("Invalid <from_channel_id> snowflake".to_owned());
+			}
+			let message_id = iter
+				.next()
+				.ok_or_else(|| "Missing <message_id> for forward".to_owned())?;
+			if message_id == "-h" || message_id == "--help" {
+				return Ok(Parsed::Help);
+			}
+			if parse_snowflake(&message_id).is_none() {
+				return Err("Invalid <message_id> snowflake".to_owned());
+			}
+			let mut to_channel: Option<String> = None;
+			let mut timeout_ms = DEFAULT_SEND_TIMEOUT_MS;
+			while let Some(flag) = iter.next() {
+				match flag.as_str() {
+					"--to" => {
+						let id = iter
+							.next()
+							.ok_or_else(|| "Missing value for --to".to_owned())?;
+						if parse_snowflake(&id).is_none() {
+							return Err("Invalid --to snowflake".to_owned());
+						}
+						to_channel = Some(id);
+					}
+					"--timeout" => {
+						let secs = parse_u64_flag("--timeout", iter.next(), 1, 300)?;
+						timeout_ms = (secs * 1000).clamp(MIN_SEND_TIMEOUT_MS, MAX_SEND_TIMEOUT_MS);
+					}
+					"-h" | "--help" => return Ok(Parsed::Help),
+					other => return Err(format!("Unknown argument for forward: {other}")),
+				}
+			}
+			let to_channel =
+				to_channel.ok_or_else(|| "Missing --to <channel_id> for forward".to_owned())?;
+			let client_timeout =
+				Duration::from_millis(timeout_ms).saturating_add(Duration::from_secs(40));
+			(
+				Method::Forward(ForwardParams {
+					from_channel,
+					message_id,
+					to_channel,
+					timeout_ms: Some(timeout_ms),
+				}),
+				client_timeout,
+			)
+		}
 		"thread" => {
 			let Some(subcommand) = iter.next() else {
 				return Err("Missing subcommand for thread (expected create)".to_owned());
@@ -444,6 +500,16 @@ fn exit_code_for_response(response: &Response) -> u8 {
 				SendStatus::Failed => EXIT_OTHER,
 			};
 		}
+		if let Some(ResponseData::Forward(result)) = &response.result {
+			return match result.status {
+				SendStatus::Sent => EXIT_OK,
+				SendStatus::RejectedByUser | SendStatus::ConfirmationTimedOut => EXIT_DENIED,
+				SendStatus::Throttled | SendStatus::NeedsVerification | SendStatus::Unknown => {
+					EXIT_NO_RETRY
+				}
+				SendStatus::Failed => EXIT_OTHER,
+			};
+		}
 		if let Some(ResponseData::CreateThread(result)) = &response.result {
 			return match result.status {
 				CreateThreadStatus::Created => EXIT_OK,
@@ -544,7 +610,10 @@ fn main() -> ExitCode {
 			ExitCode::from(EXIT_UNREACHABLE)
 		}
 		Err(agent_ipc::ClientError::Timeout) => {
-			let non_retryable = matches!(request.method, Method::Send(_) | Method::CreateThread(_));
+			let non_retryable = matches!(
+				request.method,
+				Method::Send(_) | Method::Forward(_) | Method::CreateThread(_)
+			);
 			let message = if non_retryable {
 				"Timed out waiting for Serein; do not retry blindly because the action may already have completed"
 			} else {
@@ -580,6 +649,7 @@ mod tests {
 		assert!(parse_args(args(&["wait", "--timeout", "301"])).is_err());
 		assert!(parse_args(args(&["send", "10", "--text", "hi", "--stdin"])).is_err());
 		assert!(parse_args(args(&["send", "10"])).is_err());
+		assert!(parse_args(args(&["forward", "10", "55"])).is_err());
 		assert!(
 			parse_args(args(&[
 				"thread",
@@ -642,6 +712,28 @@ mod tests {
 		);
 
 		let Parsed::Run { request, .. } = parse_args(args(&[
+			"forward",
+			"10",
+			"55",
+			"--to",
+			"20",
+			"--timeout",
+			"45",
+		]))
+		.unwrap() else {
+			panic!("expected forward");
+		};
+		assert_eq!(
+			request.method,
+			Method::Forward(ForwardParams {
+				from_channel: "10".into(),
+				message_id: "55".into(),
+				to_channel: "20".into(),
+				timeout_ms: Some(45_000),
+			})
+		);
+
+		let Parsed::Run { request, .. } = parse_args(args(&[
 			"thread",
 			"create",
 			"10",
@@ -664,6 +756,35 @@ mod tests {
 				private: false,
 				timeout_ms: Some(30_000),
 			})
+		);
+
+		let make_forward_resp = |status| {
+			Response::ok(ResponseData::Forward(agent_ipc::ForwardResult {
+				account_id: "1".into(),
+				from_channel_id: "10".into(),
+				source_message_id: "55".into(),
+				to_channel_id: "20".into(),
+				status,
+				message_id: None,
+				detail: None,
+				retry_safe: false,
+			}))
+		};
+		assert_eq!(
+			exit_code_for_response(&make_forward_resp(SendStatus::Sent)),
+			EXIT_OK
+		);
+		assert_eq!(
+			exit_code_for_response(&make_forward_resp(SendStatus::RejectedByUser)),
+			EXIT_DENIED
+		);
+		assert_eq!(
+			exit_code_for_response(&make_forward_resp(SendStatus::NeedsVerification)),
+			EXIT_NO_RETRY
+		);
+		assert_eq!(
+			exit_code_for_response(&make_forward_resp(SendStatus::Unknown)),
+			EXIT_NO_RETRY
 		);
 
 		let make_thread_resp = |status| {
