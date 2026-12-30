@@ -7723,16 +7723,22 @@ impl eframe::App for Desktop {
 		);
 		self.messaging.sync_reading_zoom(ctx);
 		self.poll(ctx);
-		let agent_commands = self.local_control.pump(
+		let agent_output = self.local_control.pump(
 			self.runtime.handle(),
 			ctx,
 			&mut self.state,
 			&mut self.messaging,
 			self.connection.as_ref(),
-			&mut self.tray_window,
+			&self.tray_window,
 		);
-		for command in agent_commands {
+		for command in agent_output.commands {
 			self.command(command);
+		}
+		if !self.fixture_only && self.messaging.notifications_enabled {
+			for alert in agent_output.alerts {
+				self.notifications
+					.notify_draft(alert.channel, alert.title, alert.body);
+			}
 		}
 		// Here too, not only in `ui`: a timed status must end while the window is minimized or
 		// hidden, when eframe runs only `logic`.
@@ -8034,6 +8040,7 @@ impl eframe::App for Desktop {
 			&& self.state.auth == AuthState::Authenticated
 		{
 			self.tray_window.show(ctx);
+			self.messaging.close_settings();
 			// A thread peek's unsent text reopens beside its parent; everything else opens in full.
 			let parent = self
 				.messaging

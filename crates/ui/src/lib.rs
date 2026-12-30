@@ -740,8 +740,8 @@ pub struct MessagingUi {
 	pub agent_control_preferences_reload: bool,
 	pub agent_control_preferences_save_pending: bool,
 	pub agent_control_filter: String,
-	pub agent_confirm_prompt: Option<agent_control::AgentConfirmPrompt>,
-	pub agent_confirm_decision: Option<agent_control::AgentConfirmDecision>,
+	pub agent_staged_drafts: Vec<agent_control::AgentStagedDraft>,
+	pub agent_draft_action: Option<agent_control::AgentDraftAction>,
 	/// Transient problem and progress notices. Nothing here outlives its deadline.
 	pub toasts: toasts::Toasts,
 	/// Session generation and startup warnings already stated in a toast.
@@ -7440,6 +7440,33 @@ impl MessagingUi {
 				if !selected_forum {
 					self.forum.leave();
 				}
+				let mut active_channels = Vec::with_capacity(2);
+				let voice_only = selected_voice && (!self.voice_chat_open || voice_beside);
+				if !selected_forum
+					&& !voice_only
+					&& let Some(selected) = state.selected
+				{
+					active_channels.push(selected);
+				}
+				if thread_pane_open
+					&& !creating
+					&& let Some(pane) = state.thread_pane()
+				{
+					active_channels.push(pane.thread);
+				}
+				if let Some(action) = agent_control::show_other_channel_banner(
+					ui,
+					&active_channels,
+					&self.agent_staged_drafts,
+				) {
+					match action {
+						agent_control::AgentDraftAction::OpenChannel(target) => {
+							self.settings.open = false;
+							commands.extend(state.select(target));
+						}
+						other => self.agent_draft_action = Some(other),
+					}
+				}
 				if state.selected.is_none() && self.guild.is_none() {
 					self.call_bar(ui, state, &mut commands, None);
 					self.timeline.download.show_status(ui);
@@ -7800,6 +7827,23 @@ impl MessagingUi {
 					if message_requests::waiting(state, channel) {
 						self.message_request_bar(ui, state, channel);
 					}
+					if let Some(action) = agent_control::show_channel_drafts(
+						ui,
+						state,
+						channel,
+						&mut self.agent_staged_drafts,
+					) {
+						match action {
+							agent_control::AgentDraftAction::JumpToMessage(target) => {
+								self.timeline.request_reply_target(target);
+							}
+							agent_control::AgentDraftAction::OpenChannel(target) => {
+								self.settings.open = false;
+								commands.extend(state.select(target));
+							}
+							other => self.agent_draft_action = Some(other),
+						}
+					}
 					self.composer(ui, state, channel, &ctx, commands);
 				})
 				.response
@@ -8115,11 +8159,6 @@ impl MessagingUi {
 			&mut self.draft_changes,
 			&mut self.thread_pane,
 		);
-		if let Some(prompt) = &self.agent_confirm_prompt
-			&& let Some(decision) = agent_control::show_confirm_modal(&ctx, prompt)
-		{
-			self.agent_confirm_decision = Some(decision);
-		}
 		self.search
 			.overlays(&ctx, state, &mut self.avatars, &mut commands);
 		if state.invite_challenge().is_none() {

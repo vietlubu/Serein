@@ -39,11 +39,11 @@ OPTIONS:
     -V, --version     Print version
 
 EXIT CODES:
-    0  Success (including wait timed_out: true, send/forward sent, and thread create created)
+    0  Success (including wait timed_out: true, send/forward sent or staged, and thread create created or staged)
     1  Other error
     2  Invalid arguments
     3  Serein unreachable or local control disabled
-    4  Denied, rejected by user, or confirmation timed out
+    4  Denied, rejected by user, or not allowed
     5  Non-retryable write outcome (needs_verification, throttled, unknown)
 ";
 
@@ -492,7 +492,7 @@ fn exit_code_for_response(response: &Response) -> u8 {
 	if response.ok {
 		if let Some(ResponseData::Send(result)) = &response.result {
 			return match result.status {
-				SendStatus::Sent => EXIT_OK,
+				SendStatus::Sent | SendStatus::Staged => EXIT_OK,
 				SendStatus::RejectedByUser | SendStatus::ConfirmationTimedOut => EXIT_DENIED,
 				SendStatus::Throttled | SendStatus::NeedsVerification | SendStatus::Unknown => {
 					EXIT_NO_RETRY
@@ -502,7 +502,7 @@ fn exit_code_for_response(response: &Response) -> u8 {
 		}
 		if let Some(ResponseData::Forward(result)) = &response.result {
 			return match result.status {
-				SendStatus::Sent => EXIT_OK,
+				SendStatus::Sent | SendStatus::Staged => EXIT_OK,
 				SendStatus::RejectedByUser | SendStatus::ConfirmationTimedOut => EXIT_DENIED,
 				SendStatus::Throttled | SendStatus::NeedsVerification | SendStatus::Unknown => {
 					EXIT_NO_RETRY
@@ -512,7 +512,7 @@ fn exit_code_for_response(response: &Response) -> u8 {
 		}
 		if let Some(ResponseData::CreateThread(result)) = &response.result {
 			return match result.status {
-				CreateThreadStatus::Created => EXIT_OK,
+				CreateThreadStatus::Created | CreateThreadStatus::Staged => EXIT_OK,
 				CreateThreadStatus::RejectedByUser | CreateThreadStatus::ConfirmationTimedOut => {
 					EXIT_DENIED
 				}
@@ -758,6 +758,21 @@ mod tests {
 			})
 		);
 
+		let make_send_resp = |status| {
+			Response::ok(ResponseData::Send(agent_ipc::SendResult {
+				account_id: "1".into(),
+				channel_id: "10".into(),
+				status,
+				message_id: None,
+				detail: None,
+				retry_safe: false,
+			}))
+		};
+		assert_eq!(
+			exit_code_for_response(&make_send_resp(SendStatus::Staged)),
+			EXIT_OK
+		);
+
 		let make_forward_resp = |status| {
 			Response::ok(ResponseData::Forward(agent_ipc::ForwardResult {
 				account_id: "1".into(),
@@ -772,6 +787,10 @@ mod tests {
 		};
 		assert_eq!(
 			exit_code_for_response(&make_forward_resp(SendStatus::Sent)),
+			EXIT_OK
+		);
+		assert_eq!(
+			exit_code_for_response(&make_forward_resp(SendStatus::Staged)),
 			EXIT_OK
 		);
 		assert_eq!(
@@ -802,6 +821,10 @@ mod tests {
 		};
 		assert_eq!(
 			exit_code_for_response(&make_thread_resp(CreateThreadStatus::Created)),
+			EXIT_OK
+		);
+		assert_eq!(
+			exit_code_for_response(&make_thread_resp(CreateThreadStatus::Staged)),
 			EXIT_OK
 		);
 		assert_eq!(

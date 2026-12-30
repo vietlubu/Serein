@@ -94,22 +94,27 @@ default for every conversation until explicitly added to the per-account allowli
 excluded conversations. `forward` requires **both** the source and destination
 conversations to be allowlisted (preventing cross-channel exfiltration) and uses
 Discord's unofficial web-client `message_reference` (`type: 1`) with empty
-`allowed_mentions`. By default, every `send`, `forward`, and `create_thread` request
-requires an explicit confirmation modal inside Serein's own UI displaying the
-destination and full unwrapped text (or source/destination/message ID, or parent
-channel/visibility/thread name). Users may opt into `agent_control_auto_send` in
-**Settings > Agent Control** to skip confirmation for allowed conversations, which
-carries prompt-injection risk when agents read untrusted chat text; even with direct
-sending enabled, messages containing `@everyone` or `@here` always require confirmation
-in Serein. Threads created via `create_thread` are registered without hijacking the
-open UI pane and added to the allowlist automatically when space remains below the
-128-channel limit. Credentials, cookies, and raw HTTP/Gateway payloads never cross the
-IPC boundary. Send, forward, and thread-creation outcomes expose `throttled`,
+`allowed_mentions`. By default, every `send`, `forward`, and `create_thread` request is
+**staged** non-blockingly as a highlighted draft card above the destination
+conversation's composer (bounded to 16 drafts, kept separate from `state.drafts` and
+`state.reply`, never auto-focused, never submitted on plain `Enter`, and editable before
+sending). When the destination conversation is not visibly focused on screen and OS
+notifications are enabled, Serein posts a sanitized, byte-bounded `notify_draft` alert
+(`<= 256`-byte title, `<= 512`-byte body) without stealing window focus; clicking it
+opens the destination conversation. Users may opt into `agent_control_auto_send` in
+**Settings > Agent Control** to skip staging for allowed conversations, which carries
+prompt-injection risk when agents read untrusted chat text; even with direct sending
+enabled, messages containing `@everyone` or `@here` are always staged for review in
+Serein. Threads created via `create_thread` are registered without hijacking the open UI
+pane and added to the allowlist automatically when space remains below the 128-channel
+limit. Credentials, cookies, and raw HTTP/Gateway payloads never cross the IPC boundary.
+Send, forward, and thread-creation outcomes expose `staged`, `throttled`,
 `needs_verification` (captcha, for sends/forwards), and `unknown` separately with
-`retry_safe: false` so callers never retry ambiguous or challenged writes
-automatically. Pending requests, cursors, and waits are bound to the active session
-generation and account ID and are cancelled immediately on logout, account switch,
-disable, or allowlist removal.
+`retry_safe: false` so callers never retry staged, ambiguous, or challenged writes
+automatically. Staged drafts, pending requests, cursors, and waits are bound to the
+active session generation and account ID and are cancelled or pruned immediately on
+logout, account switch, connection stop, disable, or allowlist removal (including source
+channel removal for `forward`).
 
 CLI + skill is preferred over mounting a global MCP server because Serein's own summary
 and translation helper invokes `omp -p --no-tools` (`apps/desktop/src/ai.rs`), where

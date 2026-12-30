@@ -565,6 +565,9 @@ impl MessagingUi {
 		}
 	}
 
+	pub fn settings_open(&self) -> bool {
+		self.settings.open
+	}
 	pub fn close_settings(&mut self) {
 		self.settings.open = false;
 	}
