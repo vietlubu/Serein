@@ -78,6 +78,7 @@ enum Page {
 	/// Display language and clock style.
 	LanguageTime,
 	AiProviders,
+	AgentControl,
 	Storage,
 	Updates,
 	Extensions,
@@ -85,7 +86,7 @@ enum Page {
 }
 impl Page {
 	/// Every page in sidebar order; the narrow-window page picker lists them the same way.
-	const ALL: [Self; 19] = [
+	const ALL: [Self; 20] = [
 		Self::Quick,
 		Self::Account,
 		Self::Profile,
@@ -99,6 +100,7 @@ impl Page {
 		Self::LanguageTime,
 		Self::Activity,
 		Self::AiProviders,
+		Self::AgentControl,
 		Self::General,
 		Self::Keybinds,
 		Self::Network,
@@ -131,6 +133,7 @@ impl Page {
 				Self::LanguageTime,
 				Self::Activity,
 				Self::AiProviders,
+				Self::AgentControl,
 			],
 		),
 		(
@@ -146,6 +149,7 @@ impl Page {
 		use icons::Icon;
 		match self {
 			Self::Quick | Self::AiProviders => Icon::Sparkle,
+			Self::AgentControl => Icon::FileCode,
 			Self::Account => Icon::User,
 			Self::Profile => Icon::Pencil,
 			Self::Storage => Icon::Shield,
@@ -178,6 +182,7 @@ impl Page {
 				| Self::Accessibility
 				| Self::LanguageTime
 				| Self::AiProviders
+				| Self::AgentControl
 				| Self::General
 				| Self::Network
 				| Self::Updates
@@ -197,6 +202,7 @@ impl Page {
 			Self::Network => "page-network",
 			Self::LanguageTime => "page-language-time",
 			Self::AiProviders => "page-ai-providers",
+			Self::AgentControl => "page-agent-control",
 			Self::Appearance => "page-appearance",
 			Self::Chat => "page-chat",
 			Self::MessagingPermissions => "page-messaging-permissions",
@@ -223,6 +229,7 @@ impl Page {
 			Self::Network => "description-network",
 			Self::LanguageTime => "description-language-time",
 			Self::AiProviders => "description-ai-providers",
+			Self::AgentControl => "description-agent-control",
 			Self::Appearance => "description-appearance",
 			Self::Chat => "description-chat",
 			Self::MessagingPermissions => "description-messaging-permissions",
@@ -273,7 +280,10 @@ impl Page {
 			}
 			Self::LanguageTime => "language time clock 12 hour 24 hour am pm format locale",
 			Self::AiProviders => {
-				"ai provider openai omp model endpoint api key translate translation summary agent cli ipc serein-ctl"
+				"ai provider openai omp model endpoint api key translate translation summary"
+			}
+			Self::AgentControl => {
+				"agent control cli ipc serein-ctl socket direct send auto confirm allowlist thread"
 			}
 			Self::Storage => "data privacy local storage clear cache drafts credentials",
 			Self::Updates => {
@@ -936,8 +946,12 @@ impl MessagingUi {
 				&[Page::Updates]
 			}
 			Page::AiProviders => {
-				self.ai_provider_settings(ui, state);
-				&[]
+				self.ai_provider_settings(ui);
+				&[Page::AgentControl]
+			}
+			Page::AgentControl => {
+				self.agent_control_settings(ui, state);
+				&[Page::AiProviders, Page::Storage]
 			}
 			Page::LanguageTime => {
 				self.language_time_settings(ui);
@@ -1500,7 +1514,7 @@ impl MessagingUi {
 		}
 	}
 
-	fn ai_provider_settings(&mut self, ui: &mut egui::Ui, state: &State) {
+	fn ai_provider_settings(&mut self, ui: &mut egui::Ui) {
 		use model::ai::Provider;
 		use model::translation::{LANGUAGES, TranslationEngine, language as target};
 		let language = self.language;
@@ -1662,11 +1676,15 @@ impl MessagingUi {
 				design::hint(ui, "ai-models-loaded");
 			}
 		});
+	}
+
+	fn agent_control_settings(&mut self, ui: &mut egui::Ui, state: &State) {
 		crate::agent_control::show_settings(
 			ui,
 			state,
-			language,
+			self.language,
 			&mut self.agent_control_enabled,
+			&mut self.agent_control_auto_send,
 			&self.agent_control_socket,
 			&self.agent_control_status,
 			&mut self.agent_control_preferences,
@@ -3249,7 +3267,7 @@ mod ai_tests {
 					events,
 					..Default::default()
 				},
-				|ui| view.ai_provider_settings(ui, &State::default()),
+				|ui| view.ai_provider_settings(ui),
 			)
 		};
 		let click = |view: &mut MessagingUi, label: &str| {

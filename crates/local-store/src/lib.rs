@@ -225,6 +225,10 @@ pub struct AppPreferences {
 	/// Opt-in local IPC listener for external CLI tools. Off by default.
 	#[serde(default, skip_serializing_if = "is_false")]
 	pub agent_control_enabled: bool,
+	/// Allow local IPC tools to send messages and create threads without an in-app confirmation
+	/// dialog (messages with `@everyone` or `@here` still require confirmation). Off by default.
+	#[serde(default, skip_serializing_if = "is_false")]
+	pub agent_control_auto_send: bool,
 }
 impl Default for AppPreferences {
 	fn default() -> Self {
@@ -293,6 +297,7 @@ impl Default for AppPreferences {
 			reduce_motion: model::ReduceMotion::System,
 			dm_call_heights: [0; 2],
 			agent_control_enabled: false,
+			agent_control_auto_send: false,
 		}
 	}
 }

@@ -728,6 +728,8 @@ pub struct MessagingUi {
 	pub external_upload: external_upload::ExternalUpload,
 	/// Device-local opt-in for the local agent control IPC socket; off by default.
 	pub agent_control_enabled: bool,
+	/// Device-local opt-in allowing send and thread create without confirmation (except `@everyone`/`@here`).
+	pub agent_control_auto_send: bool,
 	pub agent_control_socket: String,
 	pub agent_control_status: String,
 	/// Account-local allowlist of conversations exposed to local agent control.
@@ -738,8 +740,8 @@ pub struct MessagingUi {
 	pub agent_control_preferences_reload: bool,
 	pub agent_control_preferences_save_pending: bool,
 	pub agent_control_filter: String,
-	pub agent_send_prompt: Option<agent_control::AgentSendPrompt>,
-	pub agent_send_decision: Option<agent_control::AgentSendDecision>,
+	pub agent_confirm_prompt: Option<agent_control::AgentConfirmPrompt>,
+	pub agent_confirm_decision: Option<agent_control::AgentConfirmDecision>,
 	/// Transient problem and progress notices. Nothing here outlives its deadline.
 	pub toasts: toasts::Toasts,
 	/// Session generation and startup warnings already stated in a toast.
@@ -2152,8 +2154,9 @@ impl MessagingUi {
 			spelling: std::mem::take(&mut self.spelling),
 			// The custom font belongs to the device and stays applied.
 			custom_font: std::mem::take(&mut self.custom_font),
-			// Local agent control listener toggle belongs to the device; allowlist resets per account.
+			// Local agent control listener toggles belong to the device; allowlist resets per account.
 			agent_control_enabled: self.agent_control_enabled,
+			agent_control_auto_send: self.agent_control_auto_send,
 			agent_control_socket: std::mem::take(&mut self.agent_control_socket),
 			agent_control_status: std::mem::take(&mut self.agent_control_status),
 			..Self::default()
@@ -8112,10 +8115,10 @@ impl MessagingUi {
 			&mut self.draft_changes,
 			&mut self.thread_pane,
 		);
-		if let Some(prompt) = &self.agent_send_prompt
+		if let Some(prompt) = &self.agent_confirm_prompt
 			&& let Some(decision) = agent_control::show_confirm_modal(&ctx, prompt)
 		{
-			self.agent_send_decision = Some(decision);
+			self.agent_confirm_decision = Some(decision);
 		}
 		self.search
 			.overlays(&ctx, state, &mut self.avatars, &mut commands);

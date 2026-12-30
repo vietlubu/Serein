@@ -1,105 +1,226 @@
-//! Settings section and mandatory in-app send confirmation modal for local agent control.
+//! Settings page and in-app confirmation modal for local agent control.
 use crate::{design, dialog, i18n::Language, icons};
 use client_core::{State, auth::AuthState};
 use egui::RichText;
 use model::{AgentControlPreferences, Channel, Id, PreferenceEdit};
 
-pub struct AgentSendPrompt {
+pub enum AgentConfirmKind {
+	Send {
+		text: String,
+		reply_to: Option<Id>,
+		mass_mention: bool,
+	},
+	CreateThread {
+		name: String,
+		starter_message: Option<Id>,
+		private: bool,
+	},
+}
+
+pub struct AgentConfirmPrompt {
 	pub id: u64,
 	pub generation: u64,
 	pub account: Id,
 	pub channel: Id,
 	pub destination_label: String,
-	pub text: String,
-	pub reply_to: Option<Id>,
-	pub can_send: bool,
+	pub can_execute: bool,
+	pub kind: AgentConfirmKind,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AgentSendDecision {
+pub enum AgentConfirmDecision {
 	Confirm(u64),
 	Cancel(u64),
 }
 
 pub(crate) fn show_confirm_modal(
 	ctx: &egui::Context,
-	prompt: &AgentSendPrompt,
-) -> Option<AgentSendDecision> {
+	prompt: &AgentConfirmPrompt,
+) -> Option<AgentConfirmDecision> {
 	let mut decision = None;
+	let (heading, subtitle, icon, action_key) = match &prompt.kind {
+		AgentConfirmKind::Send { .. } => (
+			"agent-control-confirm-heading",
+			"agent-control-confirm-subtitle",
+			icons::Icon::Send,
+			"agent-control-confirm-send",
+		),
+		AgentConfirmKind::CreateThread { .. } => (
+			"agent-control-confirm-thread-heading",
+			"agent-control-confirm-thread-subtitle",
+			icons::Icon::Thread,
+			"agent-control-confirm-thread-create",
+		),
+	};
 	let modal = dialog::Dialog::new(
-		("agent-send-confirm", prompt.id),
-		crate::i18n::translate("agent-control-confirm-heading"),
+		("agent-control-confirm", prompt.id),
+		crate::i18n::translate(heading),
 	)
-	.subtitle(crate::i18n::translate("agent-control-confirm-subtitle"))
-	.icon(icons::Icon::Send)
+	.subtitle(crate::i18n::translate(subtitle))
+	.icon(icon)
 	.width(500.0)
 	.show(ctx, |body| {
-		body.scroll(220.0, |ui| {
+		body.scroll(240.0, |ui| {
 			let colors = design::palette(ui);
 			ui.spacing_mut().item_spacing.y = 8.0;
-			design::notice(ui, design::Level::Warning, "agent-control-confirm-warning");
-			design::card(ui, |ui| {
-				ui.label(
-					RichText::new(crate::i18n::translate("agent-control-confirm-destination"))
-						.size(12.0)
-						.color(colors.muted),
-				);
-				ui.label(
-					RichText::new(&prompt.destination_label)
-						.size(14.0)
-						.strong()
-						.color(colors.text_strong),
-				);
-				ui.label(
-					RichText::new(prompt.channel.to_string())
-						.size(11.0)
-						.monospace()
-						.color(colors.muted),
-				);
-				if let Some(reply) = prompt.reply_to {
-					ui.label(
-						RichText::new(crate::i18n::translate_args(
-							"agent-control-confirm-reply",
-							&[("id", &reply.to_string())],
-						))
-						.size(12.0)
-						.color(colors.muted),
-					);
+			match &prompt.kind {
+				AgentConfirmKind::Send {
+					text,
+					reply_to,
+					mass_mention,
+				} => {
+					design::notice(ui, design::Level::Warning, "agent-control-confirm-warning");
+					if *mass_mention {
+						design::notice(
+							ui,
+							design::Level::Warning,
+							"agent-control-confirm-mass-mention-warning",
+						);
+					}
+					design::card(ui, |ui| {
+						ui.label(
+							RichText::new(crate::i18n::translate(
+								"agent-control-confirm-destination",
+							))
+							.size(12.0)
+							.color(colors.muted),
+						);
+						ui.label(
+							RichText::new(&prompt.destination_label)
+								.size(14.0)
+								.strong()
+								.color(colors.text_strong),
+						);
+						ui.label(
+							RichText::new(prompt.channel.to_string())
+								.size(11.0)
+								.monospace()
+								.color(colors.muted),
+						);
+						if let Some(reply) = reply_to {
+							ui.label(
+								RichText::new(crate::i18n::translate_args(
+									"agent-control-confirm-reply",
+									&[("id", &reply.to_string())],
+								))
+								.size(12.0)
+								.color(colors.muted),
+							);
+						}
+					});
+					if !prompt.can_execute {
+						design::notice(
+							ui,
+							design::Level::Error,
+							"agent-control-confirm-unavailable",
+						);
+					}
+					design::card(ui, |ui| {
+						ui.add(
+							egui::Label::new(RichText::new(text).color(colors.text_strong))
+								.wrap()
+								.selectable(true),
+						);
+					});
 				}
-			});
-			if !prompt.can_send {
-				design::notice(
-					ui,
-					design::Level::Error,
-					"agent-control-confirm-unavailable",
-				);
+				AgentConfirmKind::CreateThread {
+					name,
+					starter_message,
+					private,
+				} => {
+					design::notice(
+						ui,
+						design::Level::Warning,
+						"agent-control-confirm-thread-warning",
+					);
+					design::card(ui, |ui| {
+						ui.label(
+							RichText::new(crate::i18n::translate(
+								"agent-control-confirm-thread-parent",
+							))
+							.size(12.0)
+							.color(colors.muted),
+						);
+						ui.label(
+							RichText::new(&prompt.destination_label)
+								.size(14.0)
+								.strong()
+								.color(colors.text_strong),
+						);
+						ui.label(
+							RichText::new(prompt.channel.to_string())
+								.size(11.0)
+								.monospace()
+								.color(colors.muted),
+						);
+						let visibility_key = if *private {
+							"agent-control-confirm-thread-visibility-private"
+						} else {
+							"agent-control-confirm-thread-visibility-public"
+						};
+						ui.label(
+							RichText::new(crate::i18n::translate(visibility_key))
+								.size(12.0)
+								.color(colors.muted),
+						);
+						if let Some(message_id) = starter_message {
+							ui.label(
+								RichText::new(crate::i18n::translate_args(
+									"agent-control-confirm-thread-message",
+									&[("id", &message_id.to_string())],
+								))
+								.size(12.0)
+								.color(colors.muted),
+							);
+						}
+					});
+					if !prompt.can_execute {
+						design::notice(
+							ui,
+							design::Level::Error,
+							"agent-control-confirm-thread-unavailable",
+						);
+					}
+					design::card(ui, |ui| {
+						ui.label(
+							RichText::new(crate::i18n::translate(
+								"agent-control-confirm-thread-name",
+							))
+							.size(12.0)
+							.color(colors.muted),
+						);
+						ui.add(
+							egui::Label::new(
+								RichText::new(name)
+									.size(14.0)
+									.strong()
+									.color(colors.text_strong),
+							)
+							.wrap()
+							.selectable(true),
+						);
+					});
+				}
 			}
-			design::card(ui, |ui| {
-				ui.add(
-					egui::Label::new(RichText::new(&prompt.text).color(colors.text_strong))
-						.wrap()
-						.selectable(true),
-				);
-			});
 		});
 		body.footer(|ui| {
 			if ui
-				.add_enabled_ui(prompt.can_send, |ui| {
-					dialog::action(ui, "agent-control-confirm-send", dialog::Action::Primary)
+				.add_enabled_ui(prompt.can_execute, |ui| {
+					dialog::action(ui, action_key, dialog::Action::Primary)
 				})
 				.inner
 				.clicked()
 			{
-				decision = Some(AgentSendDecision::Confirm(prompt.id));
+				decision = Some(AgentConfirmDecision::Confirm(prompt.id));
 			}
 			if dialog::action(ui, "agent-control-confirm-cancel", dialog::Action::Neutral).clicked()
 			{
-				decision = Some(AgentSendDecision::Cancel(prompt.id));
+				decision = Some(AgentConfirmDecision::Cancel(prompt.id));
 			}
 		});
 	});
 	if modal.close && decision.is_none() {
-		decision = Some(AgentSendDecision::Cancel(prompt.id));
+		decision = Some(AgentConfirmDecision::Cancel(prompt.id));
 	}
 	decision
 }
@@ -137,6 +258,7 @@ pub(crate) fn show_settings(
 	state: &State,
 	language: Language,
 	enabled: &mut bool,
+	auto_send: &mut bool,
 	socket: &str,
 	status: &str,
 	preferences: &mut AgentControlPreferences,
@@ -184,6 +306,21 @@ pub(crate) fn show_settings(
 			},
 		);
 		design::card_divider(ui);
+		design::switch(
+			ui,
+			"agent-control-auto-send-label",
+			Some("agent-control-auto-send-description"),
+			auto_send,
+		);
+		if *auto_send {
+			design::notice(
+				ui,
+				design::Level::Warning,
+				"agent-control-auto-send-warning",
+			);
+		}
+	});
+	design::group(ui, &language.text("agent-control-allowed-group"), |ui| {
 		if state.auth != AuthState::Authenticated {
 			design::hint(ui, "agent-control-sign-in-hint");
 			return;
@@ -250,7 +387,7 @@ pub(crate) fn show_settings(
 		} else {
 			egui::ScrollArea::vertical()
 				.id_salt("agent-control-allowed-channels")
-				.max_height(220.0)
+				.max_height(320.0)
 				.show(ui, |ui| {
 					let at_limit = preferences.allowed_channels.len()
 						>= AgentControlPreferences::MAX_ALLOWED_CHANNELS;

@@ -2242,6 +2242,7 @@ impl Desktop {
 		messaging.agent_control_socket = local_control.socket_label().to_owned();
 		if demo {
 			messaging.agent_control_enabled = false;
+			messaging.agent_control_auto_send = false;
 		}
 		let mut legacy_proxy_pending = false;
 		if !demo {
