@@ -167,6 +167,7 @@ impl Settings {
 			grouped_plugins: ui.extensions.grouped().iter().cloned().collect(),
 			plugin_bar_left: ui.extensions.bar_left,
 			agent_control_enabled: ui.agent_control_enabled,
+			agent_control_auto_send: ui.agent_control_auto_send,
 		};
 		if value != self.current {
 			self.state.touched = true;
@@ -251,6 +252,7 @@ impl Settings {
 			.set_grouped(value.grouped_plugins.iter().cloned().collect());
 		ui.extensions.bar_left = value.plugin_bar_left;
 		ui.agent_control_enabled = value.agent_control_enabled;
+		ui.agent_control_auto_send = value.agent_control_auto_send;
 		// Unreadable preferences fall back to defaults; never nag with setup on every launch.
 		ui.setup_pending = self.loaded && !value.setup_done;
 		ui::local_time::set_format(ui.time_format, ui.language);

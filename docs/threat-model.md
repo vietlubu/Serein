@@ -80,7 +80,7 @@ only for that request and is sent only over HTTPS, or plain HTTP to loopback hos
 ## Local agent control IPC
 
 Opt-in local control (`serein-ctl`) adds a new same-user trust boundary and is off by
-default. When enabled in **Settings > AI Providers**, Serein listens on a dedicated
+default. When enabled in **Settings > Agent Control**, Serein listens on a dedicated
 socket/pipe separate from `discord-ipc-*`: on Unix, a `0600` domain socket inside a
 `0700` per-user directory checked across ancestors with `peer_cred` UID verification;
 on Windows, a Named Pipe with a current-user DACL and remote clients rejected. No
@@ -90,16 +90,22 @@ boundary, so a local session token file would add no protection against them.
 Because read messages may be forwarded to external LLM providers, access is denied by
 default for every conversation until explicitly added to the per-account allowlist
 (capped at 128 channel IDs). Allowlist checks gate `channels`, `inbox`, `messages`,
-`wait`, and `send` uniformly, returning `not_allowed` for excluded conversations.
-Every `send` request requires an explicit confirmation modal inside Serein's own UI
-displaying the destination and full unwrapped text; there is no direct-send mode in
-v1, and external harness approval is not treated as a defense against prompt injection
-in untrusted chat content. Credentials, cookies, and raw HTTP/Gateway payloads never
-cross the IPC boundary. Send outcomes expose `throttled`, `needs_verification`
-(captcha), and `unknown` separately with `retry_safe: false` so callers never retry
-ambiguous or challenged sends automatically. Pending requests, cursors, and waits are
-bound to the active session generation and account ID and are cancelled immediately on
-logout, account switch, disable, or allowlist removal.
+`wait`, `send`, and `create_thread` uniformly, returning `not_allowed` for excluded
+conversations. By default, every `send` and `create_thread` request requires an
+explicit confirmation modal inside Serein's own UI displaying the destination and full
+unwrapped text (or parent channel, visibility, and thread name). Users may opt into
+`agent_control_auto_send` in **Settings > Agent Control** to skip confirmation for
+allowed conversations, which carries prompt-injection risk when agents read untrusted
+chat text; even with direct sending enabled, messages containing `@everyone` or
+`@here` always require confirmation in Serein. Threads created via `create_thread`
+are registered without hijacking the open UI pane and added to the allowlist
+automatically when space remains below the 128-channel limit. Credentials, cookies,
+and raw HTTP/Gateway payloads never cross the IPC boundary. Send and thread-creation
+outcomes expose `throttled`, `needs_verification` (captcha, for sends), and `unknown`
+separately with `retry_safe: false` so callers never retry ambiguous or challenged
+writes automatically. Pending requests, cursors, and waits are bound to the active
+session generation and account ID and are cancelled immediately on logout, account
+switch, disable, or allowlist removal.
 
 CLI + skill is preferred over mounting a global MCP server because Serein's own summary
 and translation helper invokes `omp -p --no-tools` (`apps/desktop/src/ai.rs`), where

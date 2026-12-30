@@ -501,6 +501,27 @@ fn duplicate_body(value: &Value, name: &str) -> Result<Value, Failure> {
 	Ok(body)
 }
 impl DiscordApi {
+	pub async fn create_thread(
+		&self,
+		guild: Id,
+		channel: Id,
+		name: String,
+		message: Option<Id>,
+		private: bool,
+	) -> Result<(model::Channel, Option<model::permissions::Channel>), Failure> {
+		let action = Action::CreateThread {
+			name,
+			message,
+			private,
+		};
+		match self.channel_action(guild, channel, &action).await? {
+			Outcome::Channel {
+				channel,
+				permissions,
+			} => Ok((*channel, permissions)),
+			_ => Err(Failure::Protocol),
+		}
+	}
 	pub(super) async fn channel_action(
 		&self,
 		guild: Id,

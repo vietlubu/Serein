@@ -2313,10 +2313,10 @@ has no answer text until history refreshes.
 
 ## Local agent control IPC
 
-The opt-in local agent control toggle is stored as `agent_control_enabled` inside
-the device-wide `app_preferences` JSON singleton (no schema change). It defaults to
-`false` and is omitted during serialization when `false`, keeping existing rows and
-size ceilings unchanged.
+The opt-in local agent control toggles are stored as `agent_control_enabled` and
+`agent_control_auto_send` inside the device-wide `app_preferences` JSON singleton
+(no schema change). Both default to `false` and are omitted during serialization when
+`false`, keeping existing rows and size ceilings unchanged.
 
 Per-account conversation allowlists live in the additive SQLite table
 `agent_control_preferences(account, value)`. Each row stores a JSON object bounded

@@ -7,12 +7,13 @@ use crate::{
 	tray_window,
 };
 use agent_ipc::{
-	AccountInfo, ChannelFilter, ChannelInfo, ChannelsParams, ChannelsResult,
-	DEFAULT_CHANNELS_LIMIT, DEFAULT_INBOX_LIMIT, DEFAULT_MESSAGES_LIMIT, DEFAULT_SEND_TIMEOUT_MS,
-	DEFAULT_WAIT_TIMEOUT_MS, Endpoint, ErrorCode, InboxEntry, InboxParams, InboxResult,
-	MAX_RESPONSE_BYTES, MessageItem, MessageSource, MessagesParams, MessagesResult, Method,
-	Request, Response, ResponseData, SendParams, SendResult, SendStatus, StatusResult, WaitEvent,
-	WaitEventKind, WaitParams, WaitResult, parse_snowflake, read_frame, write_frame,
+	AccountInfo, ChannelFilter, ChannelInfo, ChannelsParams, ChannelsResult, CreateThreadParams,
+	CreateThreadResult, CreateThreadStatus, DEFAULT_CHANNELS_LIMIT, DEFAULT_INBOX_LIMIT,
+	DEFAULT_MESSAGES_LIMIT, DEFAULT_SEND_TIMEOUT_MS, DEFAULT_WAIT_TIMEOUT_MS, Endpoint, ErrorCode,
+	InboxEntry, InboxParams, InboxResult, MAX_RESPONSE_BYTES, MessageItem, MessageSource,
+	MessagesParams, MessagesResult, Method, Request, Response, ResponseData, SendParams,
+	SendResult, SendStatus, StatusResult, WaitEvent, WaitEventKind, WaitParams, WaitResult,
+	parse_snowflake, read_frame, write_frame,
 };
 use client_core::{
 	Command, Event, Reply, State,
@@ -83,6 +84,17 @@ enum UiRequest {
 		params: SendParams,
 		reply: oneshot::Sender<Response>,
 	},
+	CreateThread {
+		params: CreateThreadParams,
+		reply: oneshot::Sender<CreateThreadDispatch>,
+	},
+	RegisterCreatedThread {
+		account_id: Id,
+		generation: u64,
+		thread: model::Channel,
+		permissions: Option<model::permissions::Channel>,
+		reply: oneshot::Sender<bool>,
+	},
 }
 
 enum MessagesDispatch {
@@ -92,6 +104,20 @@ enum MessagesDispatch {
 		generation: u64,
 		channel: Id,
 		known_last_message: Option<Id>,
+		api: Arc<DiscordApi>,
+	},
+}
+
+enum CreateThreadDispatch {
+	Immediate(Response),
+	Execute {
+		account_id: Id,
+		generation: u64,
+		guild: Id,
+		channel: Id,
+		name: String,
+		message: Option<Id>,
+		private: bool,
 		api: Arc<DiscordApi>,
 	},
 }
@@ -111,15 +137,111 @@ enum WaitDispatch {
 	},
 }
 
+enum PendingConfirmAction {
+	Send {
+		text: String,
+		reply_to: Option<Id>,
+		reply: oneshot::Sender<Response>,
+	},
+	CreateThread {
+		guild: Id,
+		name: String,
+		message: Option<Id>,
+		private: bool,
+		api: Arc<DiscordApi>,
+		reply: oneshot::Sender<CreateThreadDispatch>,
+	},
+}
+
+impl PendingConfirmAction {
+	fn is_closed(&self) -> bool {
+		match self {
+			Self::Send { reply, .. } => reply.is_closed(),
+			Self::CreateThread { reply, .. } => reply.is_closed(),
+		}
+	}
+
+	fn send_error(self, code: ErrorCode, message: &'static str) {
+		match self {
+			Self::Send { reply, .. } => {
+				let _ = reply.send(Response::err(code, message));
+			}
+			Self::CreateThread { reply, .. } => {
+				let _ = reply.send(CreateThreadDispatch::Immediate(Response::err(
+					code, message,
+				)));
+			}
+		}
+	}
+
+	fn send_rejected(self, account_id: Id, channel: Id) {
+		match self {
+			Self::Send { reply, .. } => {
+				let _ = reply.send(Response::ok(ResponseData::Send(SendResult {
+					account_id: account_id.to_string(),
+					channel_id: channel.to_string(),
+					status: SendStatus::RejectedByUser,
+					message_id: None,
+					detail: Some("Cancelled in Serein".into()),
+					retry_safe: true,
+				})));
+			}
+			Self::CreateThread { private, reply, .. } => {
+				let _ = reply.send(CreateThreadDispatch::Immediate(Response::ok(
+					ResponseData::CreateThread(CreateThreadResult {
+						account_id: account_id.to_string(),
+						channel_id: channel.to_string(),
+						status: CreateThreadStatus::RejectedByUser,
+						thread_id: None,
+						thread_name: None,
+						private,
+						allowed: false,
+						detail: Some("Cancelled in Serein".into()),
+						retry_safe: true,
+					}),
+				)));
+			}
+		}
+	}
+
+	fn send_timed_out(self, account_id: Id, channel: Id) {
+		match self {
+			Self::Send { reply, .. } => {
+				let _ = reply.send(Response::ok(ResponseData::Send(SendResult {
+					account_id: account_id.to_string(),
+					channel_id: channel.to_string(),
+					status: SendStatus::ConfirmationTimedOut,
+					message_id: None,
+					detail: Some("Confirmation timed out in Serein".into()),
+					retry_safe: true,
+				})));
+			}
+			Self::CreateThread { private, reply, .. } => {
+				let _ = reply.send(CreateThreadDispatch::Immediate(Response::ok(
+					ResponseData::CreateThread(CreateThreadResult {
+						account_id: account_id.to_string(),
+						channel_id: channel.to_string(),
+						status: CreateThreadStatus::ConfirmationTimedOut,
+						thread_id: None,
+						thread_name: None,
+						private,
+						allowed: false,
+						detail: Some("Confirmation timed out in Serein".into()),
+						retry_safe: true,
+					}),
+				)));
+			}
+		}
+	}
+}
+
 struct PendingConfirm {
 	id: u64,
 	generation: u64,
 	account_id: Id,
 	channel: Id,
-	text: String,
-	reply_to: Option<Id>,
 	deadline: Instant,
-	reply: oneshot::Sender<Response>,
+	action: PendingConfirmAction,
 }
 
 struct InFlightSend {
@@ -145,6 +267,7 @@ pub struct Controller {
 	status_error: Option<String>,
 	storage_error: Option<&'static str>,
 	enabled: bool,
+	auto_send: bool,
 	listener: Option<AbortTask>,
 	session_tx: watch::Sender<SessionSnapshot>,
 	req_tx: mpsc::Sender<UiRequest>,
@@ -175,6 +298,7 @@ impl Controller {
 			status_error,
 			storage_error: None,
 			enabled: false,
+			auto_send: false,
 			listener: None,
 			session_tx,
 			req_tx,
@@ -196,26 +320,24 @@ impl Controller {
 	fn stop_listener(&mut self, messaging: &mut ui::MessagingUi) {
 		self.listener = None;
 		if let Some(pending) = self.pending_confirm.take() {
-			let _ = pending.reply.send(Response::err(
-				ErrorCode::Disabled,
-				"Local agent control was disabled",
-			));
+			pending
+				.action
+				.send_error(ErrorCode::Disabled, "Local agent control was disabled");
 		}
-		messaging.agent_send_prompt = None;
-		messaging.agent_send_decision = None;
+		messaging.agent_confirm_prompt = None;
+		messaging.agent_confirm_decision = None;
 	}
 
 	/// Resolve all pending and in-flight requests when the active Discord connection stops.
 	pub fn on_connection_stopped(&mut self, messaging: &mut ui::MessagingUi) {
 		self.storage_error = None;
 		if let Some(pending) = self.pending_confirm.take() {
-			let _ = pending.reply.send(Response::err(
-				ErrorCode::NotConnected,
-				"Connection to Discord stopped",
-			));
+			pending
+				.action
+				.send_error(ErrorCode::NotConnected, "Connection to Discord stopped");
 		}
-		messaging.agent_send_prompt = None;
-		messaging.agent_send_decision = None;
+		messaging.agent_confirm_prompt = None;
+		messaging.agent_confirm_decision = None;
 		for send in self.in_flight_sends.drain(..) {
 			let _ = send.reply.send(Response::ok(ResponseData::Send(SendResult {
 				account_id: send.account_id.to_string(),
@@ -290,7 +412,33 @@ impl Controller {
 		}
 	}
 
-	/// Drain IPC requests, update listener state, and advance send confirmations.
+	fn publish_session_snapshot(
+		&self,
+		generation: u64,
+		account_id: Option<Id>,
+		allowed_set: &BTreeSet<Id>,
+	) {
+		let next_snapshot = SessionSnapshot {
+			enabled: self.enabled && self.listener.is_some(),
+			generation,
+			account_id,
+			allowed_channels: Arc::new(allowed_set.clone()),
+		};
+		self.session_tx.send_if_modified(|current| {
+			if current.enabled == next_snapshot.enabled
+				&& current.generation == next_snapshot.generation
+				&& current.account_id == next_snapshot.account_id
+				&& *current.allowed_channels == *next_snapshot.allowed_channels
+			{
+				false
+			} else {
+				*current = next_snapshot;
+				true
+			}
+		});
+	}
+
+	/// Drain IPC requests, update listener state, and advance send/thread confirmations.
 	/// Returns optional `Command::Send` to dispatch through the normal desktop pipeline.
 	pub fn pump(
 		&mut self,
@@ -302,13 +450,14 @@ impl Controller {
 		tray_window: &mut tray_window::State,
 	) -> Vec<Command> {
 		let mut outgoing = Vec::new();
-		let allowed_set: BTreeSet<Id> = messaging
+		let mut allowed_set: BTreeSet<Id> = messaging
 			.agent_control_preferences
 			.allowed_channels
 			.iter()
 			.copied()
 			.collect();
 		let account_id = state.user.as_ref().map(|user| user.id);
+		self.auto_send = messaging.agent_control_auto_send;
 
 		// Manage listener lifecycle on opt-in toggle changes.
 		if messaging.agent_control_enabled != self.enabled {
@@ -348,24 +497,7 @@ impl Controller {
 			.unwrap_or_default();
 
 		// Publish updated session snapshot to background wait/messages tasks.
-		let next_snapshot = SessionSnapshot {
-			enabled: self.enabled && self.listener.is_some(),
-			generation: state.generation,
-			account_id,
-			allowed_channels: Arc::new(allowed_set.clone()),
-		};
-		self.session_tx.send_if_modified(|current| {
-			if current.enabled == next_snapshot.enabled
-				&& current.generation == next_snapshot.generation
-				&& current.account_id == next_snapshot.account_id
-				&& *current.allowed_channels == *next_snapshot.allowed_channels
-			{
-				false
-			} else {
-				*current = next_snapshot;
-				true
-			}
-		});
+		self.publish_session_snapshot(state.generation, account_id, &allowed_set);
 
 		// Advance pending confirmation modal.
 		let now = Instant::now();
@@ -377,11 +509,12 @@ impl Controller {
 		self.step_in_flight_sends(now, ctx, state);
 
 		// Drain incoming IPC requests (bounded per frame).
+		let before_allowed = allowed_set.len();
 		for _ in 0..REQUEST_QUEUE {
 			let Ok(request) = self.req_rx.try_recv() else {
 				break;
 			};
-			self.handle_ui_request(
+			if let Some(cmd) = self.handle_ui_request(
 				request,
 				now,
 				ctx,
@@ -389,8 +522,13 @@ impl Controller {
 				messaging,
 				connection,
 				tray_window,
-				&allowed_set,
-			);
+				&mut allowed_set,
+			) {
+				outgoing.push(cmd);
+			}
+		}
+		if allowed_set.len() != before_allowed {
+			self.publish_session_snapshot(state.generation, account_id, &allowed_set);
 		}
 
 		outgoing
@@ -407,136 +545,175 @@ impl Controller {
 		let pending = self.pending_confirm.as_ref()?;
 		let current_account = state.user.as_ref().map(|user| user.id);
 
-		if pending.reply.is_closed() {
+		if pending.action.is_closed() {
 			self.pending_confirm = None;
-			messaging.agent_send_prompt = None;
-			messaging.agent_send_decision = None;
+			messaging.agent_confirm_prompt = None;
+			messaging.agent_confirm_decision = None;
 			return None;
 		}
 		if !self.enabled {
 			let pending = self.pending_confirm.take()?;
-			messaging.agent_send_prompt = None;
-			messaging.agent_send_decision = None;
-			let _ = pending.reply.send(Response::err(
-				ErrorCode::Disabled,
-				"Local agent control is off",
-			));
+			messaging.agent_confirm_prompt = None;
+			messaging.agent_confirm_decision = None;
+			pending
+				.action
+				.send_error(ErrorCode::Disabled, "Local agent control is off");
 			return None;
 		}
 		if pending.generation != state.generation || current_account != Some(pending.account_id) {
 			let pending = self.pending_confirm.take()?;
-			messaging.agent_send_prompt = None;
-			messaging.agent_send_decision = None;
-			let _ = pending.reply.send(Response::err(
-				ErrorCode::AccountChanged,
-				"Signed-in account changed",
-			));
+			messaging.agent_confirm_prompt = None;
+			messaging.agent_confirm_decision = None;
+			pending
+				.action
+				.send_error(ErrorCode::AccountChanged, "Signed-in account changed");
 			return None;
 		}
 		if !allowed.contains(&pending.channel) {
 			let pending = self.pending_confirm.take()?;
-			messaging.agent_send_prompt = None;
-			messaging.agent_send_decision = None;
-			let _ = pending.reply.send(Response::err(
+			messaging.agent_confirm_prompt = None;
+			messaging.agent_confirm_decision = None;
+			pending.action.send_error(
 				ErrorCode::NotAllowed,
 				"Conversation is no longer allowed for local tools",
-			));
+			);
 			return None;
 		}
 		if now >= pending.deadline {
 			let pending = self.pending_confirm.take()?;
-			messaging.agent_send_prompt = None;
-			messaging.agent_send_decision = None;
-			let _ = pending
-				.reply
-				.send(Response::ok(ResponseData::Send(SendResult {
-					account_id: pending.account_id.to_string(),
-					channel_id: pending.channel.to_string(),
-					status: SendStatus::ConfirmationTimedOut,
-					message_id: None,
-					detail: Some("Confirmation timed out in Serein".into()),
-					retry_safe: true,
-				})));
+			messaging.agent_confirm_prompt = None;
+			messaging.agent_confirm_decision = None;
+			pending
+				.action
+				.send_timed_out(pending.account_id, pending.channel);
 			return None;
 		}
 
-		let can_send = state
-			.validate_external_text_send(pending.channel, &pending.text)
-			.is_ok();
-		if let Some(prompt) = &mut messaging.agent_send_prompt
+		let can_execute = match &pending.action {
+			PendingConfirmAction::Send { text, .. } => state
+				.validate_external_text_send(pending.channel, text)
+				.is_ok(),
+			PendingConfirmAction::CreateThread {
+				name,
+				message,
+				private,
+				..
+			} => state
+				.validate_external_thread_create(pending.channel, name, *message, *private)
+				.is_ok(),
+		};
+		if let Some(prompt) = &mut messaging.agent_confirm_prompt
 			&& prompt.id == pending.id
 		{
-			prompt.can_send = can_send;
+			prompt.can_execute = can_execute;
 		}
 
-		let decision = messaging.agent_send_decision.take();
+		let decision = messaging.agent_confirm_decision.take();
 		if let Some(decision) = decision {
 			match decision {
-				ui::agent_control::AgentSendDecision::Cancel(id) if id == pending.id => {
+				ui::agent_control::AgentConfirmDecision::Cancel(id) if id == pending.id => {
 					let pending = self.pending_confirm.take()?;
-					messaging.agent_send_prompt = None;
-					let _ = pending
-						.reply
-						.send(Response::ok(ResponseData::Send(SendResult {
-							account_id: pending.account_id.to_string(),
-							channel_id: pending.channel.to_string(),
-							status: SendStatus::RejectedByUser,
-							message_id: None,
-							detail: Some("Cancelled in Serein".into()),
-							retry_safe: true,
-						})));
+					messaging.agent_confirm_prompt = None;
+					pending
+						.action
+						.send_rejected(pending.account_id, pending.channel);
 					return None;
 				}
-				ui::agent_control::AgentSendDecision::Confirm(id) if id == pending.id => {
+				ui::agent_control::AgentConfirmDecision::Confirm(id) if id == pending.id => {
 					let pending = self.pending_confirm.take()?;
-					messaging.agent_send_prompt = None;
-					if let Err(reason) =
-						state.validate_external_text_send(pending.channel, &pending.text)
-					{
-						let _ = pending
-							.reply
-							.send(Response::ok(ResponseData::Send(SendResult {
-								account_id: pending.account_id.to_string(),
-								channel_id: pending.channel.to_string(),
-								status: SendStatus::Failed,
-								message_id: None,
-								detail: Some(reason.into()),
-								retry_safe: true,
-							})));
-						return None;
-					}
-					let reply_ref = pending.reply_to.map(Reply::to);
-					match state.prepare_confirmed_text_send(
-						pending.channel,
-						&pending.text,
-						reply_ref,
-					) {
-						Some(command) => {
-							if let Command::Send { ref nonce, .. } = command {
-								self.in_flight_sends.push(InFlightSend {
-									nonce: nonce.clone(),
-									generation: pending.generation,
-									account_id: pending.account_id,
-									channel: pending.channel,
-									throttled: false,
-									deadline: now + POST_CONFIRM_SEND_TIMEOUT,
-									reply: pending.reply,
-								});
+					messaging.agent_confirm_prompt = None;
+					match pending.action {
+						PendingConfirmAction::Send {
+							text,
+							reply_to,
+							reply,
+						} => {
+							if let Err(reason) =
+								state.validate_external_text_send(pending.channel, &text)
+							{
+								let _ = reply.send(Response::ok(ResponseData::Send(SendResult {
+									account_id: pending.account_id.to_string(),
+									channel_id: pending.channel.to_string(),
+									status: SendStatus::Failed,
+									message_id: None,
+									detail: Some(reason.into()),
+									retry_safe: true,
+								})));
+								return None;
 							}
-							return Some(command);
+							let reply_ref = reply_to.map(Reply::to);
+							match state.prepare_confirmed_text_send(
+								pending.channel,
+								&text,
+								reply_ref,
+							) {
+								Some(command) => {
+									if let Command::Send { ref nonce, .. } = command {
+										self.in_flight_sends.push(InFlightSend {
+											nonce: nonce.clone(),
+											generation: pending.generation,
+											account_id: pending.account_id,
+											channel: pending.channel,
+											throttled: false,
+											deadline: now + POST_CONFIRM_SEND_TIMEOUT,
+											reply,
+										});
+									}
+									return Some(command);
+								}
+								None => {
+									let _ =
+										reply.send(Response::ok(ResponseData::Send(SendResult {
+											account_id: pending.account_id.to_string(),
+											channel_id: pending.channel.to_string(),
+											status: SendStatus::Failed,
+											message_id: None,
+											detail: Some("Send could not be queued".into()),
+											retry_safe: true,
+										})));
+									return None;
+								}
+							}
 						}
-						None => {
-							let _ =
-								pending
-									.reply
-									.send(Response::ok(ResponseData::Send(SendResult {
+						PendingConfirmAction::CreateThread {
+							guild,
+							name,
+							message,
+							private,
+							api,
+							reply,
+						} => {
+							if let Err(reason) = state.validate_external_thread_create(
+								pending.channel,
+								&name,
+								message,
+								private,
+							) {
+								let _ = reply.send(CreateThreadDispatch::Immediate(Response::ok(
+									ResponseData::CreateThread(CreateThreadResult {
 										account_id: pending.account_id.to_string(),
 										channel_id: pending.channel.to_string(),
-										status: SendStatus::Failed,
-										message_id: None,
-										detail: Some("Send could not be queued".into()),
+										status: CreateThreadStatus::Failed,
+										thread_id: None,
+										thread_name: None,
+										private,
+										allowed: false,
+										detail: Some(reason.into()),
 										retry_safe: true,
-									})));
+									}),
+								)));
+								return None;
+							}
+							let _ = reply.send(CreateThreadDispatch::Execute {
+								account_id: pending.account_id,
+								generation: pending.generation,
+								guild,
+								channel: pending.channel,
+								name,
+								message,
+								private,
+								api,
+							});
 							return None;
 						}
 					}
@@ -599,12 +776,12 @@ impl Controller {
 		request: UiRequest,
 		now: Instant,
 		ctx: &egui::Context,
-		state: &State,
+		state: &mut State,
 		messaging: &mut ui::MessagingUi,
 		connection: Option<&Connection>,
 		tray_window: &mut tray_window::State,
-		allowed: &BTreeSet<Id>,
-	) {
+		allowed: &mut BTreeSet<Id>,
+	) -> Option<Command> {
 		match request {
 			UiRequest::Status { reply } => {
 				let connected = state.gateway_connected || state.demo;
@@ -623,6 +800,7 @@ impl Controller {
 					allowed_channel_count: allowed_count,
 					socket: self.endpoint_label.clone(),
 					pending_send_confirmation: self.pending_confirm.is_some(),
+					auto_send: self.auto_send,
 				})));
 			}
 			UiRequest::Channels { params, reply } => {
@@ -643,28 +821,28 @@ impl Controller {
 						ErrorCode::NotAuthenticated,
 						"Sign in to Serein first",
 					));
-					return;
+					return None;
 				}
 				if connection.is_none() && !state.demo {
 					let _ = reply.send(Response::err(
 						ErrorCode::NotConnected,
 						"Serein is not connected to Discord",
 					));
-					return;
+					return None;
 				}
 				let Some(channel_id) = parse_snowflake(&params.channel) else {
 					let _ = reply.send(Response::err(
 						ErrorCode::InvalidRequest,
 						"Invalid channel ID",
 					));
-					return;
+					return None;
 				};
 				if !allowed.contains(&channel_id) || !state.can_view(channel_id) {
 					let _ = reply.send(Response::err(
 						ErrorCode::NotAllowed,
 						"Conversation is not allowed for local tools",
 					));
-					return;
+					return None;
 				}
 				let reply_to = match params.reply_to.as_deref() {
 					Some(raw) => match parse_snowflake(raw) {
@@ -674,31 +852,72 @@ impl Controller {
 								ErrorCode::InvalidRequest,
 								"Invalid reply_to message ID",
 							));
-							return;
+							return None;
 						}
 					},
 					None => None,
 				};
-				if self.pending_confirm.is_some()
-					|| self.in_flight_sends.len() >= MAX_IN_FLIGHT_SENDS
-				{
+				if self.in_flight_sends.len() >= MAX_IN_FLIGHT_SENDS {
 					let _ = reply.send(Response::err(
 						ErrorCode::Busy,
-						"Another local send request is awaiting confirmation or completion",
+						"Too many local send requests are awaiting completion",
 					));
-					return;
+					return None;
 				}
 				if let Err(reason) = state.validate_external_text_send(channel_id, &params.text) {
 					let _ = reply.send(Response::err(ErrorCode::Forbidden, reason));
-					return;
+					return None;
 				}
 				let Some(account_id) = state.user.as_ref().map(|user| user.id) else {
 					let _ = reply.send(Response::err(
 						ErrorCode::NotAuthenticated,
 						"Sign in to Serein first",
 					));
-					return;
+					return None;
 				};
+				let mass_mention = model::has_mass_mention(&params.text);
+				let requires_confirmation = !self.auto_send || mass_mention;
+				if !requires_confirmation {
+					let reply_ref = reply_to.map(Reply::to);
+					return match state.prepare_confirmed_text_send(
+						channel_id,
+						&params.text,
+						reply_ref,
+					) {
+						Some(command) => {
+							if let Command::Send { ref nonce, .. } = command {
+								self.in_flight_sends.push(InFlightSend {
+									nonce: nonce.clone(),
+									generation: state.generation,
+									account_id,
+									channel: channel_id,
+									throttled: false,
+									deadline: now + POST_CONFIRM_SEND_TIMEOUT,
+									reply,
+								});
+							}
+							Some(command)
+						}
+						None => {
+							let _ = reply.send(Response::ok(ResponseData::Send(SendResult {
+								account_id: account_id.to_string(),
+								channel_id: channel_id.to_string(),
+								status: SendStatus::Failed,
+								message_id: None,
+								detail: Some("Send could not be queued".into()),
+								retry_safe: true,
+							})));
+							None
+						}
+					};
+				}
+				if self.pending_confirm.is_some() {
+					let _ = reply.send(Response::err(
+						ErrorCode::Busy,
+						"Another local action is awaiting confirmation",
+					));
+					return None;
+				}
 				let destination_label = state.channel(channel_id).map_or_else(
 					|| channel_id.to_string(),
 					|c| ui::agent_control::channel_label(state, c),
@@ -707,33 +926,215 @@ impl Controller {
 				self.next_prompt_id = self.next_prompt_id.wrapping_add(1).max(1);
 				let timeout =
 					Duration::from_millis(params.timeout_ms.unwrap_or(DEFAULT_SEND_TIMEOUT_MS));
-				messaging.agent_send_prompt = Some(ui::agent_control::AgentSendPrompt {
+				messaging.agent_confirm_prompt = Some(ui::agent_control::AgentConfirmPrompt {
 					id: prompt_id,
 					generation: state.generation,
 					account: account_id,
 					channel: channel_id,
 					destination_label,
-					text: params.text.clone(),
-					reply_to,
-					can_send: true,
+					can_execute: true,
+					kind: ui::agent_control::AgentConfirmKind::Send {
+						text: params.text.clone(),
+						reply_to,
+						mass_mention,
+					},
 				});
-				messaging.agent_send_decision = None;
+				messaging.agent_confirm_decision = None;
 				self.pending_confirm = Some(PendingConfirm {
 					id: prompt_id,
 					generation: state.generation,
 					account_id,
 					channel: channel_id,
-					text: params.text,
-					reply_to,
 					deadline: now + timeout,
-					reply,
+					action: PendingConfirmAction::Send {
+						text: params.text,
+						reply_to,
+						reply,
+					},
 				});
 				if tray_window.hidden {
 					tray_window.restore(ctx);
 				}
 				ctx.request_repaint();
 			}
+			UiRequest::CreateThread { params, reply } => {
+				let api = connection.and_then(|conn| conn.agent_api.borrow().clone());
+				self.handle_create_thread_request(
+					params,
+					reply,
+					now,
+					ctx,
+					state,
+					messaging,
+					api,
+					tray_window,
+					allowed,
+				);
+			}
+			UiRequest::RegisterCreatedThread {
+				account_id,
+				generation,
+				thread,
+				permissions,
+				reply,
+			} => {
+				let allowed_now = if state.generation == generation
+					&& state.user.as_ref().map(|u| u.id) == Some(account_id)
+				{
+					let thread_id = thread.id;
+					state.register_external_thread(thread, permissions);
+					if messaging.agent_control_preferences.set(thread_id, true)
+						== model::PreferenceEdit::Changed
+					{
+						messaging.agent_control_preferences_changed = true;
+						allowed.insert(thread_id);
+					}
+					messaging.agent_control_preferences.allows(thread_id)
+				} else {
+					false
+				};
+				let _ = reply.send(allowed_now);
+			}
 		}
+		None
+	}
+
+	#[allow(clippy::too_many_arguments)]
+	fn handle_create_thread_request(
+		&mut self,
+		params: CreateThreadParams,
+		reply: oneshot::Sender<CreateThreadDispatch>,
+		now: Instant,
+		ctx: &egui::Context,
+		state: &State,
+		messaging: &mut ui::MessagingUi,
+		api: Option<Arc<DiscordApi>>,
+		tray_window: &mut tray_window::State,
+		allowed: &BTreeSet<Id>,
+	) {
+		if state.auth != AuthState::Authenticated {
+			let _ = reply.send(CreateThreadDispatch::Immediate(Response::err(
+				ErrorCode::NotAuthenticated,
+				"Sign in to Serein first",
+			)));
+			return;
+		}
+		let Some(api) = api else {
+			let _ = reply.send(CreateThreadDispatch::Immediate(Response::err(
+				ErrorCode::NotConnected,
+				"Serein is not connected to Discord",
+			)));
+			return;
+		};
+		let Some(channel_id) = parse_snowflake(&params.channel) else {
+			let _ = reply.send(CreateThreadDispatch::Immediate(Response::err(
+				ErrorCode::InvalidRequest,
+				"Invalid channel ID",
+			)));
+			return;
+		};
+		if !allowed.contains(&channel_id) || !state.can_view(channel_id) {
+			let _ = reply.send(CreateThreadDispatch::Immediate(Response::err(
+				ErrorCode::NotAllowed,
+				"Conversation is not allowed for local tools",
+			)));
+			return;
+		}
+		let message = match params.message.as_deref() {
+			Some(raw) => match parse_snowflake(raw) {
+				Some(id) => Some(id),
+				None => {
+					let _ = reply.send(CreateThreadDispatch::Immediate(Response::err(
+						ErrorCode::InvalidRequest,
+						"Invalid starter message ID",
+					)));
+					return;
+				}
+			},
+			None => None,
+		};
+		let guild = match state.validate_external_thread_create(
+			channel_id,
+			&params.name,
+			message,
+			params.private,
+		) {
+			Ok(guild) => guild,
+			Err(reason) => {
+				let _ = reply.send(CreateThreadDispatch::Immediate(Response::err(
+					ErrorCode::Forbidden,
+					reason,
+				)));
+				return;
+			}
+		};
+		let Some(account_id) = state.user.as_ref().map(|user| user.id) else {
+			let _ = reply.send(CreateThreadDispatch::Immediate(Response::err(
+				ErrorCode::NotAuthenticated,
+				"Sign in to Serein first",
+			)));
+			return;
+		};
+		if self.auto_send {
+			let _ = reply.send(CreateThreadDispatch::Execute {
+				account_id,
+				generation: state.generation,
+				guild,
+				channel: channel_id,
+				name: params.name,
+				message,
+				private: params.private,
+				api,
+			});
+			return;
+		}
+		if self.pending_confirm.is_some() {
+			let _ = reply.send(CreateThreadDispatch::Immediate(Response::err(
+				ErrorCode::Busy,
+				"Another local action is awaiting confirmation",
+			)));
+			return;
+		}
+		let destination_label = state.channel(channel_id).map_or_else(
+			|| channel_id.to_string(),
+			|c| ui::agent_control::channel_label(state, c),
+		);
+		let prompt_id = self.next_prompt_id;
+		self.next_prompt_id = self.next_prompt_id.wrapping_add(1).max(1);
+		let timeout = Duration::from_millis(params.timeout_ms.unwrap_or(DEFAULT_SEND_TIMEOUT_MS));
+		messaging.agent_confirm_prompt = Some(ui::agent_control::AgentConfirmPrompt {
+			id: prompt_id,
+			generation: state.generation,
+			account: account_id,
+			channel: channel_id,
+			destination_label,
+			can_execute: true,
+			kind: ui::agent_control::AgentConfirmKind::CreateThread {
+				name: params.name.clone(),
+				starter_message: message,
+				private: params.private,
+			},
+		});
+		messaging.agent_confirm_decision = None;
+		self.pending_confirm = Some(PendingConfirm {
+			id: prompt_id,
+			generation: state.generation,
+			account_id,
+			channel: channel_id,
+			deadline: now + timeout,
+			action: PendingConfirmAction::CreateThread {
+				guild,
+				name: params.name,
+				message,
+				private: params.private,
+				api,
+				reply,
+			},
+		});
+		if tray_window.hidden {
+			tray_window.restore(ctx);
+		}
+		ctx.request_repaint();
 	}
 }
 
@@ -760,6 +1161,17 @@ fn map_send_result(
 			Some(failure.label().into()),
 			matches!(failure, Failure::Forbidden | Failure::Capacity),
 		),
+	}
+}
+
+fn map_create_thread_error(failure: Failure) -> (CreateThreadStatus, String, bool) {
+	match failure {
+		Failure::RateLimited => (CreateThreadStatus::Throttled, failure.label().into(), false),
+		Failure::Ambiguous | Failure::Network => {
+			(CreateThreadStatus::Unknown, failure.label().into(), false)
+		}
+		Failure::Forbidden => (CreateThreadStatus::Failed, failure.label().into(), true),
+		other => (CreateThreadStatus::Failed, other.label().into(), false),
 	}
 }
 
@@ -824,12 +1236,15 @@ fn handle_channels(state: &State, allowed: &BTreeSet<Id>, params: &ChannelsParam
 			id: channel.id.to_string(),
 			guild_id: channel.guild.map(|id| id.to_string()),
 			guild_name: guild_name_of(state, channel.guild),
+			parent_id: channel.parent_id.map(|id| id.to_string()),
 			name: display_name,
 			kind: channel.kind,
 			is_dm,
 			last_message_id: channel.last_message.map(|id| id.to_string()),
 			can_read_history: state.can_read_history(channel.id),
 			can_send: state.can_send_to(channel.id),
+			can_create_thread: state.can_create_thread(channel.id),
+			can_create_private_thread: state.can_create_private_thread(channel.id),
 		});
 	}
 	Response::ok(ResponseData::Channels(ChannelsResult {
@@ -1386,6 +1801,90 @@ async fn handle_client(
 				resp
 			}
 		}
+		Method::CreateThread(params) => {
+			let (tx, rx) = oneshot::channel();
+			if req_tx
+				.try_send(UiRequest::CreateThread { params, reply: tx })
+				.is_err()
+			{
+				Response::err(ErrorCode::Busy, "Serein IPC queue is full")
+			} else {
+				wake.request_repaint();
+				let selected = tokio::select! {
+					result = rx => result.ok(),
+					_ = read_peer_eof(&mut reader) => None,
+				};
+				let Some(dispatch) = selected else {
+					return;
+				};
+				match dispatch {
+					CreateThreadDispatch::Immediate(resp) => resp,
+					CreateThreadDispatch::Execute {
+						account_id,
+						generation,
+						guild,
+						channel,
+						name,
+						message,
+						private,
+						api,
+					} => match api
+						.create_thread(guild, channel, name, message, private)
+						.await
+					{
+						Ok((thread, permissions)) => {
+							let thread_id = thread.id.to_string();
+							let thread_name = thread.name.clone();
+							let is_private = thread.kind == 12;
+							let (reg_tx, reg_rx) = oneshot::channel();
+							let allowed = if req_tx
+								.try_send(UiRequest::RegisterCreatedThread {
+									account_id,
+									generation,
+									thread,
+									permissions,
+									reply: reg_tx,
+								})
+								.is_ok()
+							{
+								wake.request_repaint();
+								matches!(
+									tokio::time::timeout(Duration::from_secs(5), reg_rx).await,
+									Ok(Ok(true))
+								)
+							} else {
+								false
+							};
+							Response::ok(ResponseData::CreateThread(CreateThreadResult {
+								account_id: account_id.to_string(),
+								channel_id: channel.to_string(),
+								status: CreateThreadStatus::Created,
+								thread_id: Some(thread_id),
+								thread_name: Some(thread_name),
+								private: is_private,
+								allowed,
+								detail: None,
+								retry_safe: false,
+							}))
+						}
+						Err(failure) => {
+							let (status, detail, retry_safe) = map_create_thread_error(failure);
+							Response::ok(ResponseData::CreateThread(CreateThreadResult {
+								account_id: account_id.to_string(),
+								channel_id: channel.to_string(),
+								status,
+								thread_id: None,
+								thread_name: None,
+								private,
+								allowed: false,
+								detail: Some(detail),
+								retry_safe,
+							}))
+						}
+					},
+				}
+			}
+		}
 	};
 
 	let _ = write_frame(&mut writer, &response, MAX_RESPONSE_BYTES).await;
@@ -1853,5 +2352,213 @@ mod tests {
 		};
 		assert_eq!(res.status, SendStatus::Unknown);
 		assert!(!res.retry_safe);
+	}
+
+	#[test]
+	fn direct_send_skips_modal_except_mass_mentions() {
+		let mut state = test_support::demo_state();
+		state.auth = AuthState::Authenticated;
+		state.demo = true;
+		let channel_id = state
+			.channels
+			.iter()
+			.find(|c| c.supports_text() && state.can_send_to(c.id))
+			.unwrap()
+			.id;
+
+		let ctx = egui::Context::default();
+		let mut messaging = ui::MessagingUi::default();
+		let mut tray = tray_window::State::default();
+		let mut controller = Controller::new(Err(std::io::Error::other("unused")));
+		controller.auto_send = true;
+		let mut allowed = BTreeSet::from([channel_id]);
+
+		let (tx1, _rx1) = oneshot::channel();
+		let cmd = controller.handle_ui_request(
+			UiRequest::Send {
+				params: SendParams {
+					channel: channel_id.to_string(),
+					text: "hello <@42> **markdown**".into(),
+					reply_to: None,
+					timeout_ms: Some(DEFAULT_SEND_TIMEOUT_MS),
+				},
+				reply: tx1,
+			},
+			Instant::now(),
+			&ctx,
+			&mut state,
+			&mut messaging,
+			None,
+			&mut tray,
+			&mut allowed,
+		);
+		assert!(matches!(cmd, Some(Command::Send { channel, .. }) if channel == channel_id));
+		assert!(messaging.agent_confirm_prompt.is_none());
+		assert!(controller.pending_confirm.is_none());
+		assert_eq!(controller.in_flight_sends.len(), 1);
+
+		for mass in ["ping @everyone", "heads up @here"] {
+			let (tx, _rx) = oneshot::channel();
+			let cmd = controller.handle_ui_request(
+				UiRequest::Send {
+					params: SendParams {
+						channel: channel_id.to_string(),
+						text: mass.into(),
+						reply_to: None,
+						timeout_ms: Some(DEFAULT_SEND_TIMEOUT_MS),
+					},
+					reply: tx,
+				},
+				Instant::now(),
+				&ctx,
+				&mut state,
+				&mut messaging,
+				None,
+				&mut tray,
+				&mut allowed,
+			);
+			assert!(cmd.is_none());
+			assert!(matches!(
+				messaging.agent_confirm_prompt.as_ref().map(|p| &p.kind),
+				Some(ui::agent_control::AgentConfirmKind::Send {
+					mass_mention: true,
+					..
+				})
+			));
+			controller.pending_confirm = None;
+			messaging.agent_confirm_prompt = None;
+		}
+	}
+
+	#[test]
+	fn thread_create_respects_auto_send_and_auto_allowlists_created_thread() {
+		let mut state = test_support::demo_state();
+		state.auth = AuthState::Authenticated;
+		state.gateway_connected = true;
+		let parent = state
+			.channels
+			.iter()
+			.find(|c| c.guild.is_some() && c.kind == 0 && state.can_create_thread(c.id))
+			.expect("demo guild text channel with CREATE_PUBLIC_THREADS")
+			.clone();
+		let parent_id = parent.id;
+		let account_id = state.user.as_ref().unwrap().id;
+		let secret =
+			client_core::auth::SessionSecret::from_owner_input("synthetic-test-token-value".into())
+				.unwrap();
+		let api = Arc::new(DiscordApi::new(Arc::new(secret)).unwrap());
+
+		let ctx = egui::Context::default();
+		let mut messaging = ui::MessagingUi::default();
+		let mut tray = tray_window::State::default();
+		let mut controller = Controller::new(Err(std::io::Error::other("unused")));
+		let mut allowed = BTreeSet::from([parent_id]);
+		let params = CreateThreadParams {
+			channel: parent_id.to_string(),
+			name: "Agent discussion".into(),
+			message: None,
+			private: false,
+			timeout_ms: Some(DEFAULT_SEND_TIMEOUT_MS),
+		};
+
+		// auto_send = false opens the in-app confirmation modal.
+		let (tx1, _rx1) = oneshot::channel();
+		controller.handle_create_thread_request(
+			params.clone(),
+			tx1,
+			Instant::now(),
+			&ctx,
+			&state,
+			&mut messaging,
+			Some(api.clone()),
+			&mut tray,
+			&allowed,
+		);
+		assert!(matches!(
+			messaging.agent_confirm_prompt.as_ref().map(|p| &p.kind),
+			Some(ui::agent_control::AgentConfirmKind::CreateThread { private: false, .. })
+		));
+		controller.pending_confirm = None;
+		messaging.agent_confirm_prompt = None;
+
+		// auto_send = true skips the confirmation modal and executes immediately.
+		controller.auto_send = true;
+		let (tx2, mut rx2) = oneshot::channel();
+		controller.handle_create_thread_request(
+			params,
+			tx2,
+			Instant::now(),
+			&ctx,
+			&state,
+			&mut messaging,
+			Some(api),
+			&mut tray,
+			&allowed,
+		);
+		assert!(messaging.agent_confirm_prompt.is_none());
+		assert!(matches!(
+			rx2.try_recv().unwrap(),
+			CreateThreadDispatch::Execute { channel, .. } if channel == parent_id
+		));
+
+		// RegisterCreatedThread inserts into State and auto-allowlists.
+		let mut thread = parent.clone();
+		thread.id = Id(900_001);
+		thread.parent_id = Some(parent_id);
+		thread.kind = 11;
+		thread.name = "Agent discussion".into();
+		let (reg_tx, mut reg_rx) = oneshot::channel();
+		controller.handle_ui_request(
+			UiRequest::RegisterCreatedThread {
+				account_id,
+				generation: state.generation,
+				thread,
+				permissions: None,
+				reply: reg_tx,
+			},
+			Instant::now(),
+			&ctx,
+			&mut state,
+			&mut messaging,
+			None,
+			&mut tray,
+			&mut allowed,
+		);
+		assert!(reg_rx.try_recv().unwrap());
+		assert!(state.channel(Id(900_001)).is_some());
+		assert!(messaging.agent_control_preferences.allows(Id(900_001)));
+		assert!(messaging.agent_control_preferences_changed);
+		assert!(allowed.contains(&Id(900_001)));
+
+		// When the allowlist is full (128), registration still succeeds with allowed = false.
+		messaging.agent_control_preferences.clear();
+		for idx in 1..=model::AgentControlPreferences::MAX_ALLOWED_CHANNELS as u64 {
+			messaging.agent_control_preferences.set(Id(idx), true);
+		}
+		let mut thread2 = parent;
+		thread2.id = Id(900_002);
+		thread2.parent_id = Some(parent_id);
+		thread2.kind = 11;
+		thread2.name = "Overflow thread".into();
+		let (reg_tx2, mut reg_rx2) = oneshot::channel();
+		controller.handle_ui_request(
+			UiRequest::RegisterCreatedThread {
+				account_id,
+				generation: state.generation,
+				thread: thread2,
+				permissions: None,
+				reply: reg_tx2,
+			},
+			Instant::now(),
+			&ctx,
+			&mut state,
+			&mut messaging,
+			None,
+			&mut tray,
+			&mut allowed,
+		);
+		assert!(!reg_rx2.try_recv().unwrap());
+		assert!(state.channel(Id(900_002)).is_some());
+		assert!(!messaging.agent_control_preferences.allows(Id(900_002)));
 	}
 }

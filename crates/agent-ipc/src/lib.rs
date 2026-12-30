@@ -26,6 +26,8 @@ pub const MAX_QUERY_BYTES: usize = 128;
 pub const MAX_SEND_TEXT_CHARS: usize = 2000;
 pub const MAX_SEND_TEXT_BYTES: usize = 8192;
 pub const MAX_MESSAGE_CONTENT_BYTES: usize = 4096;
+pub const MAX_THREAD_NAME_CHARS: usize = 100;
+pub const MAX_THREAD_NAME_BYTES: usize = 400;
 
 #[cfg(unix)]
 const CONTROL_SOCKET_NAME: &str = "control.sock";
@@ -171,6 +173,13 @@ pub fn truncate_utf8(input: &str, max_bytes: usize) -> (String, bool) {
 	(input[..end].to_owned(), true)
 }
 
+pub fn valid_thread_name(name: &str) -> bool {
+	!name.trim().is_empty()
+		&& name.chars().count() <= MAX_THREAD_NAME_CHARS
+		&& name.len() <= MAX_THREAD_NAME_BYTES
+		&& !name.chars().any(char::is_control)
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Request {
 	pub version: u32,
@@ -187,6 +196,7 @@ pub enum Method {
 	Messages(MessagesParams),
 	Wait(WaitParams),
 	Send(SendParams),
+	CreateThread(CreateThreadParams),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -242,6 +252,18 @@ pub struct SendParams {
 	pub text: String,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub reply_to: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub timeout_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateThreadParams {
+	pub channel: String,
+	pub name: String,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub message: Option<String>,
+	#[serde(default)]
+	pub private: bool,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub timeout_ms: Option<u64>,
 }
@@ -377,6 +399,37 @@ impl Request {
 				}
 				Ok(())
 			}
+			Method::CreateThread(params) => {
+				if parse_snowflake(&params.channel).is_none() {
+					return Err((ErrorCode::InvalidRequest, "Invalid channel ID"));
+				}
+				if !valid_thread_name(&params.name) {
+					return Err((ErrorCode::InvalidRequest, "Thread name is invalid"));
+				}
+				if params
+					.message
+					.as_deref()
+					.is_some_and(|id| parse_snowflake(id).is_none())
+				{
+					return Err((ErrorCode::InvalidRequest, "Invalid starter message ID"));
+				}
+				if params.private && params.message.is_some() {
+					return Err((
+						ErrorCode::InvalidRequest,
+						"Private threads cannot be created from a message",
+					));
+				}
+				if params
+					.timeout_ms
+					.is_some_and(|ms| !(MIN_SEND_TIMEOUT_MS..=MAX_SEND_TIMEOUT_MS).contains(&ms))
+				{
+					return Err((
+						ErrorCode::InvalidRequest,
+						"Timeout must be between 1000ms and 300000ms",
+					));
+				}
+				Ok(())
+			}
 		}
 	}
 }
@@ -448,6 +501,7 @@ pub enum ResponseData {
 	Messages(MessagesResult),
 	Wait(WaitResult),
 	Send(SendResult),
+	CreateThread(CreateThreadResult),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -467,6 +521,7 @@ pub struct StatusResult {
 	pub allowed_channel_count: usize,
 	pub socket: String,
 	pub pending_send_confirmation: bool,
+	pub auto_send: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -476,6 +531,8 @@ pub struct ChannelInfo {
 	pub guild_id: Option<String>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub guild_name: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub parent_id: Option<String>,
 	pub name: String,
 	pub kind: u8,
 	pub is_dm: bool,
@@ -483,6 +540,8 @@ pub struct ChannelInfo {
 	pub last_message_id: Option<String>,
 	pub can_read_history: bool,
 	pub can_send: bool,
+	pub can_create_thread: bool,
+	pub can_create_private_thread: bool,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -633,6 +692,33 @@ pub struct SendResult {
 	pub status: SendStatus,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub message_id: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub detail: Option<String>,
+	pub retry_safe: bool,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CreateThreadStatus {
+	Created,
+	RejectedByUser,
+	ConfirmationTimedOut,
+	Throttled,
+	Failed,
+	Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateThreadResult {
+	pub account_id: String,
+	pub channel_id: String,
+	pub status: CreateThreadStatus,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub thread_id: Option<String>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub thread_name: Option<String>,
+	pub private: bool,
+	pub allowed: bool,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub detail: Option<String>,
 	pub retry_safe: bool,
@@ -830,6 +916,78 @@ mod tests {
 			blank_send.validate().unwrap_err().0,
 			ErrorCode::InvalidRequest
 		);
+
+		assert!(
+			Request::new(Method::CreateThread(CreateThreadParams {
+				channel: "10".into(),
+				name: "Release notes".into(),
+				message: None,
+				private: false,
+				timeout_ms: Some(DEFAULT_SEND_TIMEOUT_MS),
+			}))
+			.validate()
+			.is_ok()
+		);
+		assert!(
+			Request::new(Method::CreateThread(CreateThreadParams {
+				channel: "10".into(),
+				name: "Discussion".into(),
+				message: Some("99".into()),
+				private: false,
+				timeout_ms: None,
+			}))
+			.validate()
+			.is_ok()
+		);
+		assert!(
+			Request::new(Method::CreateThread(CreateThreadParams {
+				channel: "10".into(),
+				name: "Private room".into(),
+				message: None,
+				private: true,
+				timeout_ms: None,
+			}))
+			.validate()
+			.is_ok()
+		);
+		for bad in [
+			CreateThreadParams {
+				channel: "10".into(),
+				name: "Secret".into(),
+				message: Some("99".into()),
+				private: true,
+				timeout_ms: None,
+			},
+			CreateThreadParams {
+				channel: "10".into(),
+				name: "   ".into(),
+				message: None,
+				private: false,
+				timeout_ms: None,
+			},
+			CreateThreadParams {
+				channel: "10".into(),
+				name: "bad\nname".into(),
+				message: None,
+				private: false,
+				timeout_ms: None,
+			},
+			CreateThreadParams {
+				channel: "10".into(),
+				name: "a".repeat(MAX_THREAD_NAME_CHARS + 1),
+				message: None,
+				private: false,
+				timeout_ms: None,
+			},
+		] {
+			assert_eq!(
+				Request::new(Method::CreateThread(bad))
+					.validate()
+					.unwrap_err()
+					.0,
+				ErrorCode::InvalidRequest
+			);
+		}
 
 		#[cfg(unix)]
 		{

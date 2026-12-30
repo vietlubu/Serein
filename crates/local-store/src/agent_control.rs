@@ -52,10 +52,22 @@ mod tests {
 		let mut store =
 			LocalStore::initialize(rusqlite::Connection::open_in_memory().unwrap()).unwrap();
 		assert!(!store.app_preferences().unwrap().agent_control_enabled);
+		assert!(!store.app_preferences().unwrap().agent_control_auto_send);
 
 		let legacy_json = r#"{"notifications_enabled":true}"#;
 		let decoded: AppPreferences = serde_json::from_str(legacy_json).unwrap();
 		assert!(!decoded.agent_control_enabled);
+		assert!(!decoded.agent_control_auto_send);
+
+		let saved_prefs = AppPreferences {
+			agent_control_enabled: true,
+			agent_control_auto_send: true,
+			..Default::default()
+		};
+		store.save_app_preferences(&saved_prefs).unwrap();
+		let loaded_prefs = store.app_preferences().unwrap();
+		assert!(loaded_prefs.agent_control_enabled);
+		assert!(loaded_prefs.agent_control_auto_send);
 
 		let mut prefs = AgentControlPreferences::default();
 		assert_eq!(prefs.set(Id(101), true), PreferenceEdit::Changed);

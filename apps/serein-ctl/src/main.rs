@@ -1,11 +1,11 @@
 //! Lightweight CLI client for Serein's opt-in local agent control IPC socket.
 
 use agent_ipc::{
-	ChannelFilter, ChannelsParams, DEFAULT_SEND_TIMEOUT_MS, DEFAULT_WAIT_TIMEOUT_MS, Endpoint,
-	ErrorCode, InboxParams, MAX_CHANNELS_LIMIT, MAX_INBOX_LIMIT, MAX_MESSAGES_LIMIT,
-	MAX_SEND_TEXT_BYTES, MAX_SEND_TIMEOUT_MS, MAX_WAIT_CHANNELS, MAX_WAIT_TIMEOUT_MS,
-	MIN_SEND_TIMEOUT_MS, MIN_WAIT_TIMEOUT_MS, MessagesParams, Method, Request, Response,
-	ResponseData, SendParams, SendStatus, WaitParams, parse_snowflake,
+	ChannelFilter, ChannelsParams, CreateThreadParams, CreateThreadStatus, DEFAULT_SEND_TIMEOUT_MS,
+	DEFAULT_WAIT_TIMEOUT_MS, Endpoint, ErrorCode, InboxParams, MAX_CHANNELS_LIMIT, MAX_INBOX_LIMIT,
+	MAX_MESSAGES_LIMIT, MAX_SEND_TEXT_BYTES, MAX_SEND_TIMEOUT_MS, MAX_WAIT_CHANNELS,
+	MAX_WAIT_TIMEOUT_MS, MIN_SEND_TIMEOUT_MS, MIN_WAIT_TIMEOUT_MS, MessagesParams, Method, Request,
+	Response, ResponseData, SendParams, SendStatus, WaitParams, parse_snowflake,
 };
 use std::{ffi::OsString, io::Read, process::ExitCode, time::Duration};
 
@@ -29,6 +29,7 @@ COMMANDS:
     messages <channel_id> [--limit <1..50>] [--after <id>] [--before <id>]
     wait [--channel <id>]... [--after <id>] [--mentions-only] [--timeout <secs>]
     send <channel_id> (--text <text> | --stdin) [--reply-to <id>] [--timeout <secs>]
+    thread create <channel_id> --name <name> [--message <id>] [--private] [--timeout <secs>]
 
 OPTIONS:
     --socket <path>   Override SEREIN_SOCKET endpoint path
@@ -36,12 +37,12 @@ OPTIONS:
     -V, --version     Print version
 
 EXIT CODES:
-    0  Success (including wait timed_out: true and send status: sent)
+    0  Success (including wait timed_out: true, send sent, and thread create created)
     1  Other error
     2  Invalid arguments
     3  Serein unreachable or local control disabled
     4  Denied, rejected by user, or confirmation timed out
-    5  Non-retryable send outcome (needs_verification, throttled, unknown)
+    5  Non-retryable send or thread create outcome (needs_verification, throttled, unknown)
 ";
 
 #[derive(Debug, PartialEq, Eq)]
@@ -326,6 +327,74 @@ fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
 				client_timeout,
 			)
 		}
+		"thread" => {
+			let Some(subcommand) = iter.next() else {
+				return Err("Missing subcommand for thread (expected create)".to_owned());
+			};
+			if subcommand == "-h" || subcommand == "--help" {
+				return Ok(Parsed::Help);
+			}
+			if subcommand != "create" {
+				return Err(format!(
+					"Unknown thread subcommand: {subcommand} (expected create)"
+				));
+			}
+			let channel = iter
+				.next()
+				.ok_or_else(|| "Missing <channel_id> for thread create".to_owned())?;
+			if channel == "-h" || channel == "--help" {
+				return Ok(Parsed::Help);
+			}
+			if parse_snowflake(&channel).is_none() {
+				return Err("Invalid <channel_id> snowflake".to_owned());
+			}
+			let mut name: Option<String> = None;
+			let mut message: Option<String> = None;
+			let mut private = false;
+			let mut timeout_ms = DEFAULT_SEND_TIMEOUT_MS;
+			while let Some(flag) = iter.next() {
+				match flag.as_str() {
+					"--name" => {
+						name = Some(
+							iter.next()
+								.ok_or_else(|| "Missing value for --name".to_owned())?,
+						);
+					}
+					"--message" => {
+						let id = iter
+							.next()
+							.ok_or_else(|| "Missing value for --message".to_owned())?;
+						if parse_snowflake(&id).is_none() {
+							return Err("Invalid --message snowflake".to_owned());
+						}
+						message = Some(id);
+					}
+					"--private" => private = true,
+					"--timeout" => {
+						let secs = parse_u64_flag("--timeout", iter.next(), 1, 300)?;
+						timeout_ms = (secs * 1000).clamp(MIN_SEND_TIMEOUT_MS, MAX_SEND_TIMEOUT_MS);
+					}
+					"-h" | "--help" => return Ok(Parsed::Help),
+					other => return Err(format!("Unknown argument for thread create: {other}")),
+				}
+			}
+			let name = name.ok_or_else(|| "Missing --name <name> for thread create".to_owned())?;
+			if private && message.is_some() {
+				return Err("Private threads cannot be created from a message".to_owned());
+			}
+			let client_timeout =
+				Duration::from_millis(timeout_ms).saturating_add(Duration::from_secs(40));
+			(
+				Method::CreateThread(CreateThreadParams {
+					channel,
+					name,
+					message,
+					private,
+					timeout_ms: Some(timeout_ms),
+				}),
+				client_timeout,
+			)
+		}
 		other => return Err(format!("Unknown command: {other} (try --help)")),
 	};
 
@@ -373,6 +442,16 @@ fn exit_code_for_response(response: &Response) -> u8 {
 					EXIT_NO_RETRY
 				}
 				SendStatus::Failed => EXIT_OTHER,
+			};
+		}
+		if let Some(ResponseData::CreateThread(result)) = &response.result {
+			return match result.status {
+				CreateThreadStatus::Created => EXIT_OK,
+				CreateThreadStatus::RejectedByUser | CreateThreadStatus::ConfirmationTimedOut => {
+					EXIT_DENIED
+				}
+				CreateThreadStatus::Throttled | CreateThreadStatus::Unknown => EXIT_NO_RETRY,
+				CreateThreadStatus::Failed => EXIT_OTHER,
 			};
 		}
 		return EXIT_OK;
@@ -465,12 +544,13 @@ fn main() -> ExitCode {
 			ExitCode::from(EXIT_UNREACHABLE)
 		}
 		Err(agent_ipc::ClientError::Timeout) => {
-			let message = if matches!(request.method, Method::Send(_)) {
-				"Timed out waiting for Serein; do not retry blindly because the message may have been sent"
+			let non_retryable = matches!(request.method, Method::Send(_) | Method::CreateThread(_));
+			let message = if non_retryable {
+				"Timed out waiting for Serein; do not retry blindly because the action may already have completed"
 			} else {
 				"Timed out waiting for Serein response"
 			};
-			let code = if matches!(request.method, Method::Send(_)) {
+			let code = if non_retryable {
 				EXIT_NO_RETRY
 			} else {
 				EXIT_OTHER
@@ -500,6 +580,20 @@ mod tests {
 		assert!(parse_args(args(&["wait", "--timeout", "301"])).is_err());
 		assert!(parse_args(args(&["send", "10", "--text", "hi", "--stdin"])).is_err());
 		assert!(parse_args(args(&["send", "10"])).is_err());
+		assert!(
+			parse_args(args(&[
+				"thread",
+				"create",
+				"10",
+				"--name",
+				"Secret",
+				"--message",
+				"55",
+				"--private"
+			]))
+			.is_err()
+		);
+		assert!(parse_args(args(&["thread", "create", "10"])).is_err());
 
 		let Parsed::Run {
 			socket, request, ..
@@ -545,6 +639,65 @@ mod tests {
 				reply_to: Some("55".into()),
 				timeout_ms: Some(DEFAULT_SEND_TIMEOUT_MS),
 			})
+		);
+
+		let Parsed::Run { request, .. } = parse_args(args(&[
+			"thread",
+			"create",
+			"10",
+			"--name",
+			"Release notes",
+			"--message",
+			"55",
+			"--timeout",
+			"30",
+		]))
+		.unwrap() else {
+			panic!("expected thread create");
+		};
+		assert_eq!(
+			request.method,
+			Method::CreateThread(CreateThreadParams {
+				channel: "10".into(),
+				name: "Release notes".into(),
+				message: Some("55".into()),
+				private: false,
+				timeout_ms: Some(30_000),
+			})
+		);
+
+		let make_thread_resp = |status| {
+			Response::ok(ResponseData::CreateThread(agent_ipc::CreateThreadResult {
+				account_id: "1".into(),
+				channel_id: "10".into(),
+				status,
+				thread_id: None,
+				thread_name: None,
+				private: false,
+				allowed: false,
+				detail: None,
+				retry_safe: false,
+			}))
+		};
+		assert_eq!(
+			exit_code_for_response(&make_thread_resp(CreateThreadStatus::Created)),
+			EXIT_OK
+		);
+		assert_eq!(
+			exit_code_for_response(&make_thread_resp(CreateThreadStatus::RejectedByUser)),
+			EXIT_DENIED
+		);
+		assert_eq!(
+			exit_code_for_response(&make_thread_resp(CreateThreadStatus::Throttled)),
+			EXIT_NO_RETRY
+		);
+		assert_eq!(
+			exit_code_for_response(&make_thread_resp(CreateThreadStatus::Unknown)),
+			EXIT_NO_RETRY
+		);
+		assert_eq!(
+			exit_code_for_response(&make_thread_resp(CreateThreadStatus::Failed)),
+			EXIT_OTHER
 		);
 	}
 }

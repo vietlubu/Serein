@@ -824,6 +824,83 @@ impl State {
 			action,
 		})
 	}
+	/// Validate an external thread creation request without mutating UI action state.
+	/// Unlike the composer path, `message` need not be resident in the open timeline; Discord
+	/// stays authoritative over message existence.
+	pub fn validate_external_thread_create(
+		&self,
+		channel: Id,
+		name: &str,
+		message: Option<Id>,
+		private: bool,
+	) -> Result<Id, &'static str> {
+		if !self.demo && (self.auth != AuthState::Authenticated || !self.gateway_connected) {
+			return Err("Creating a thread is unavailable while disconnected");
+		}
+		if !valid_name(name) {
+			return Err("Thread name is invalid");
+		}
+		if message.is_some_and(|id| id.0 == 0) {
+			return Err("Invalid starter message ID");
+		}
+		if private && message.is_some() {
+			return Err("Private threads cannot be created from a message");
+		}
+		let Some(source) = self.channel(channel) else {
+			return Err("Conversation not found");
+		};
+		let Some(guild) = source.guild else {
+			return Err("Threads can only be created in server text channels");
+		};
+		let allowed = if private {
+			self.can_create_private_thread(channel)
+		} else {
+			self.can_create_thread(channel)
+		};
+		if !allowed {
+			return Err("Missing permission or unsupported channel type for thread creation");
+		}
+		Ok(guild)
+	}
+	/// Register a thread created by a local tool without opening or hijacking the UI thread pane.
+	pub fn register_external_thread(
+		&mut self,
+		thread: model::Channel,
+		permissions: Option<model::permissions::Channel>,
+	) {
+		let target = thread.id;
+		let guild = thread.guild;
+		if self.channel(target).is_none() {
+			self.apply(crate::Envelope {
+				generation: self.generation,
+				event: crate::Event::ChannelCreated(thread),
+			});
+		}
+		if self.channel(target).is_some() {
+			self.thread_info
+				.entry(target)
+				.or_default()
+				.member
+				.get_or_insert(model::threads::Member {
+					joined: Self::permission_time() * 1_000,
+					muted: false,
+					mute_end: None,
+				});
+		}
+		if let (Some(guild), Some(p)) = (guild, permissions)
+			&& p.id == target
+			&& p.guild == guild
+		{
+			self.apply(crate::Envelope {
+				generation: self.generation,
+				event: crate::Event::Permissions(crate::permissions::Event::Channel {
+					channel: target,
+					guild: Some(guild),
+					overwrites: p.overwrites.map_or(Patch::Absent, Patch::Value),
+				}),
+			});
+		}
+	}
 	/// One bounded channel read for an unloaded thread named in the open conversation.
 	pub fn request_channel_reference(&mut self, guild: Id, channel: Id) -> Option<Command> {
 		if self
@@ -2849,5 +2926,48 @@ mod tests {
 		assert_eq!(state.channel(Id(50)).map(|c| c.kind), Some(12));
 		assert!(state.thread_joined(state.channel(Id(50)).unwrap()));
 		assert!(state.channel_action_succeeded(Id(3)));
+	}
+
+	#[test]
+	fn external_thread_validation_and_registration_preserve_ui_state() {
+		let mut state = state();
+		state.auth = AuthState::Authenticated;
+		let mut dm = state.channels[0].clone();
+		dm.id = Id(99);
+		dm.guild = None;
+		dm.kind = 1;
+		state.channels.push(dm);
+
+		assert!(
+			state
+				.validate_external_thread_create(Id(99), "Topic", None, false)
+				.is_err()
+		);
+		assert!(
+			state
+				.validate_external_thread_create(Id(3), "Topic", Some(Id(42)), true)
+				.is_err()
+		);
+		assert_eq!(
+			state.validate_external_thread_create(Id(3), "Public", None, false),
+			Ok(Id(2))
+		);
+		assert_eq!(
+			state.validate_external_thread_create(Id(3), "Private", None, true),
+			Ok(Id(2))
+		);
+
+		let mut thread = state.channels[0].clone();
+		thread.id = Id(77);
+		thread.parent_id = Some(Id(3));
+		thread.kind = 11;
+		thread.name = "Agent Thread".into();
+		state.register_external_thread(thread, None);
+		assert!(state.channel(Id(77)).is_some());
+		assert!(state.thread_joined(state.channel(Id(77)).unwrap()));
+		assert!(state.channel_actions.created_thread.is_none());
+		assert!(state.channel_actions.pending.is_none());
+		assert!(state.can_view(Id(77)));
+		assert!(state.can_send_to(Id(77)));
 	}
 }
