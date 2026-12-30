@@ -197,6 +197,7 @@ pub enum Method {
 	Wait(WaitParams),
 	Send(SendParams),
 	CreateThread(CreateThreadParams),
+	Forward(ForwardParams),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -264,6 +265,15 @@ pub struct CreateThreadParams {
 	pub message: Option<String>,
 	#[serde(default)]
 	pub private: bool,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub timeout_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForwardParams {
+	pub from_channel: String,
+	pub message_id: String,
+	pub to_channel: String,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub timeout_ms: Option<u64>,
 }
@@ -430,6 +440,27 @@ impl Request {
 				}
 				Ok(())
 			}
+			Method::Forward(params) => {
+				if parse_snowflake(&params.from_channel).is_none() {
+					return Err((ErrorCode::InvalidRequest, "Invalid source channel ID"));
+				}
+				if parse_snowflake(&params.message_id).is_none() {
+					return Err((ErrorCode::InvalidRequest, "Invalid message ID"));
+				}
+				if parse_snowflake(&params.to_channel).is_none() {
+					return Err((ErrorCode::InvalidRequest, "Invalid destination channel ID"));
+				}
+				if params
+					.timeout_ms
+					.is_some_and(|ms| !(MIN_SEND_TIMEOUT_MS..=MAX_SEND_TIMEOUT_MS).contains(&ms))
+				{
+					return Err((
+						ErrorCode::InvalidRequest,
+						"Timeout must be between 1000ms and 300000ms",
+					));
+				}
+				Ok(())
+			}
 		}
 	}
 }
@@ -502,6 +533,7 @@ pub enum ResponseData {
 	Wait(WaitResult),
 	Send(SendResult),
 	CreateThread(CreateThreadResult),
+	Forward(ForwardResult),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -719,6 +751,20 @@ pub struct CreateThreadResult {
 	pub thread_name: Option<String>,
 	pub private: bool,
 	pub allowed: bool,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub detail: Option<String>,
+	pub retry_safe: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ForwardResult {
+	pub account_id: String,
+	pub from_channel_id: String,
+	pub source_message_id: String,
+	pub to_channel_id: String,
+	pub status: SendStatus,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub message_id: Option<String>,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub detail: Option<String>,
 	pub retry_safe: bool,
@@ -985,6 +1031,48 @@ mod tests {
 					.validate()
 					.unwrap_err()
 					.0,
+				ErrorCode::InvalidRequest
+			);
+		}
+
+		assert!(
+			Request::new(Method::Forward(ForwardParams {
+				from_channel: "10".into(),
+				message_id: "55".into(),
+				to_channel: "20".into(),
+				timeout_ms: Some(DEFAULT_SEND_TIMEOUT_MS),
+			}))
+			.validate()
+			.is_ok()
+		);
+		for bad in [
+			ForwardParams {
+				from_channel: "0".into(),
+				message_id: "55".into(),
+				to_channel: "20".into(),
+				timeout_ms: None,
+			},
+			ForwardParams {
+				from_channel: "10".into(),
+				message_id: "abc".into(),
+				to_channel: "20".into(),
+				timeout_ms: None,
+			},
+			ForwardParams {
+				from_channel: "10".into(),
+				message_id: "55".into(),
+				to_channel: "0".into(),
+				timeout_ms: None,
+			},
+			ForwardParams {
+				from_channel: "10".into(),
+				message_id: "55".into(),
+				to_channel: "20".into(),
+				timeout_ms: Some(500),
+			},
+		] {
+			assert_eq!(
+				Request::new(Method::Forward(bad)).validate().unwrap_err().0,
 				ErrorCode::InvalidRequest
 			);
 		}

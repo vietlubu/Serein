@@ -10,10 +10,10 @@ use agent_ipc::{
 	AccountInfo, ChannelFilter, ChannelInfo, ChannelsParams, ChannelsResult, CreateThreadParams,
 	CreateThreadResult, CreateThreadStatus, DEFAULT_CHANNELS_LIMIT, DEFAULT_INBOX_LIMIT,
 	DEFAULT_MESSAGES_LIMIT, DEFAULT_SEND_TIMEOUT_MS, DEFAULT_WAIT_TIMEOUT_MS, Endpoint, ErrorCode,
-	InboxEntry, InboxParams, InboxResult, MAX_RESPONSE_BYTES, MessageItem, MessageSource,
-	MessagesParams, MessagesResult, Method, Request, Response, ResponseData, SendParams,
-	SendResult, SendStatus, StatusResult, WaitEvent, WaitEventKind, WaitParams, WaitResult,
-	parse_snowflake, read_frame, write_frame,
+	ForwardParams, ForwardResult, InboxEntry, InboxParams, InboxResult, MAX_RESPONSE_BYTES,
+	MessageItem, MessageSource, MessagesParams, MessagesResult, Method, Request, Response,
+	ResponseData, SendParams, SendResult, SendStatus, StatusResult, WaitEvent, WaitEventKind,
+	WaitParams, WaitResult, parse_snowflake, read_frame, truncate_utf8, write_frame,
 };
 use client_core::{
 	Command, Event, Reply, State,
@@ -42,6 +42,7 @@ const POST_CONFIRM_SEND_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_IN_FLIGHT_SENDS: usize = 8;
 const RESPONSE_BUDGET_SLACK: usize = 8 * 1024;
 const PREVIEW_MAX_BYTES: usize = 200;
+const FORWARD_PREVIEW_MAX_BYTES: usize = 500;
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct SessionSnapshot {
@@ -82,6 +83,10 @@ enum UiRequest {
 	},
 	Send {
 		params: SendParams,
+		reply: oneshot::Sender<Response>,
+	},
+	Forward {
+		params: ForwardParams,
 		reply: oneshot::Sender<Response>,
 	},
 	CreateThread {
@@ -143,6 +148,11 @@ enum PendingConfirmAction {
 		reply_to: Option<Id>,
 		reply: oneshot::Sender<Response>,
 	},
+	Forward {
+		from_channel: Id,
+		message_id: Id,
+		reply: oneshot::Sender<Response>,
+	},
 	CreateThread {
 		guild: Id,
 		name: String,
@@ -156,14 +166,14 @@ enum PendingConfirmAction {
 impl PendingConfirmAction {
 	fn is_closed(&self) -> bool {
 		match self {
-			Self::Send { reply, .. } => reply.is_closed(),
+			Self::Send { reply, .. } | Self::Forward { reply, .. } => reply.is_closed(),
 			Self::CreateThread { reply, .. } => reply.is_closed(),
 		}
 	}
 
 	fn send_error(self, code: ErrorCode, message: &'static str) {
 		match self {
-			Self::Send { reply, .. } => {
+			Self::Send { reply, .. } | Self::Forward { reply, .. } => {
 				let _ = reply.send(Response::err(code, message));
 			}
 			Self::CreateThread { reply, .. } => {
@@ -180,6 +190,22 @@ impl PendingConfirmAction {
 				let _ = reply.send(Response::ok(ResponseData::Send(SendResult {
 					account_id: account_id.to_string(),
 					channel_id: channel.to_string(),
+					status: SendStatus::RejectedByUser,
+					message_id: None,
+					detail: Some("Cancelled in Serein".into()),
+					retry_safe: true,
+				})));
+			}
+			Self::Forward {
+				from_channel,
+				message_id,
+				reply,
+			} => {
+				let _ = reply.send(Response::ok(ResponseData::Forward(ForwardResult {
+					account_id: account_id.to_string(),
+					from_channel_id: from_channel.to_string(),
+					source_message_id: message_id.to_string(),
+					to_channel_id: channel.to_string(),
 					status: SendStatus::RejectedByUser,
 					message_id: None,
 					detail: Some("Cancelled in Serein".into()),
@@ -216,6 +242,22 @@ impl PendingConfirmAction {
 					retry_safe: true,
 				})));
 			}
+			Self::Forward {
+				from_channel,
+				message_id,
+				reply,
+			} => {
+				let _ = reply.send(Response::ok(ResponseData::Forward(ForwardResult {
+					account_id: account_id.to_string(),
+					from_channel_id: from_channel.to_string(),
+					source_message_id: message_id.to_string(),
+					to_channel_id: channel.to_string(),
+					status: SendStatus::ConfirmationTimedOut,
+					message_id: None,
+					detail: Some("Confirmation timed out in Serein".into()),
+					retry_safe: true,
+				})));
+			}
 			Self::CreateThread { private, reply, .. } => {
 				let _ = reply.send(CreateThreadDispatch::Immediate(Response::ok(
 					ResponseData::CreateThread(CreateThreadResult {
@@ -244,14 +286,58 @@ struct PendingConfirm {
 	action: PendingConfirmAction,
 }
 
+enum InFlightKind {
+	Send,
+	Forward {
+		from_channel: Id,
+		source_message: Id,
+	},
+}
+
 struct InFlightSend {
 	nonce: String,
 	generation: u64,
 	account_id: Id,
 	channel: Id,
+	kind: InFlightKind,
 	throttled: bool,
 	deadline: Instant,
 	reply: oneshot::Sender<Response>,
+}
+
+impl InFlightSend {
+	fn finish(
+		self,
+		status: SendStatus,
+		message_id: Option<String>,
+		detail: Option<String>,
+		retry_safe: bool,
+	) {
+		let data = match self.kind {
+			InFlightKind::Send => ResponseData::Send(SendResult {
+				account_id: self.account_id.to_string(),
+				channel_id: self.channel.to_string(),
+				status,
+				message_id,
+				detail,
+				retry_safe,
+			}),
+			InFlightKind::Forward {
+				from_channel,
+				source_message,
+			} => ResponseData::Forward(ForwardResult {
+				account_id: self.account_id.to_string(),
+				from_channel_id: from_channel.to_string(),
+				source_message_id: source_message.to_string(),
+				to_channel_id: self.channel.to_string(),
+				status,
+				message_id,
+				detail,
+				retry_safe,
+			}),
+		};
+		let _ = self.reply.send(Response::ok(data));
+	}
 }
 
 struct AbortTask(JoinHandle<()>);
@@ -339,14 +425,12 @@ impl Controller {
 		messaging.agent_confirm_prompt = None;
 		messaging.agent_confirm_decision = None;
 		for send in self.in_flight_sends.drain(..) {
-			let _ = send.reply.send(Response::ok(ResponseData::Send(SendResult {
-				account_id: send.account_id.to_string(),
-				channel_id: send.channel.to_string(),
-				status: SendStatus::Unknown,
-				message_id: None,
-				detail: Some("Connection stopped before confirmation".into()),
-				retry_safe: false,
-			})));
+			send.finish(
+				SendStatus::Unknown,
+				None,
+				Some("Connection stopped before confirmation".into()),
+				false,
+			);
 		}
 	}
 
@@ -361,14 +445,7 @@ impl Controller {
 				if let Some(index) = self.in_flight_sends.iter().position(|s| s.nonce == *nonce) {
 					let send = self.in_flight_sends.swap_remove(index);
 					let (status, message_id, detail, retry_safe) = map_send_result(result);
-					let _ = send.reply.send(Response::ok(ResponseData::Send(SendResult {
-						account_id: send.account_id.to_string(),
-						channel_id: send.channel.to_string(),
-						status,
-						message_id,
-						detail,
-						retry_safe,
-					})));
+					send.finish(status, message_id, detail, retry_safe);
 				}
 			}
 			Event::Message(message) => {
@@ -380,14 +457,7 @@ impl Controller {
 						.position(|s| s.nonce == nonce && s.channel == message.channel)
 				{
 					let send = self.in_flight_sends.swap_remove(index);
-					let _ = send.reply.send(Response::ok(ResponseData::Send(SendResult {
-						account_id: send.account_id.to_string(),
-						channel_id: send.channel.to_string(),
-						status: SendStatus::Sent,
-						message_id: Some(message.id.to_string()),
-						detail: None,
-						retry_safe: false,
-					})));
+					send.finish(SendStatus::Sent, Some(message.id.to_string()), None, false);
 				}
 			}
 			Event::SendThrottled { nonce } => {
@@ -398,14 +468,12 @@ impl Controller {
 			Event::SendChallenge { nonce, .. } => {
 				if let Some(index) = self.in_flight_sends.iter().position(|s| s.nonce == *nonce) {
 					let send = self.in_flight_sends.swap_remove(index);
-					let _ = send.reply.send(Response::ok(ResponseData::Send(SendResult {
-						account_id: send.account_id.to_string(),
-						channel_id: send.channel.to_string(),
-						status: SendStatus::NeedsVerification,
-						message_id: None,
-						detail: Some("Verification challenge required in Serein".into()),
-						retry_safe: false,
-					})));
+					send.finish(
+						SendStatus::NeedsVerification,
+						None,
+						Some("Verification challenge required in Serein".into()),
+						false,
+					);
 				}
 			}
 			_ => {}
@@ -569,7 +637,11 @@ impl Controller {
 				.send_error(ErrorCode::AccountChanged, "Signed-in account changed");
 			return None;
 		}
-		if !allowed.contains(&pending.channel) {
+		let source_allowed = match &pending.action {
+			PendingConfirmAction::Forward { from_channel, .. } => allowed.contains(from_channel),
+			_ => true,
+		};
+		if !allowed.contains(&pending.channel) || !source_allowed {
 			let pending = self.pending_confirm.take()?;
 			messaging.agent_confirm_prompt = None;
 			messaging.agent_confirm_decision = None;
@@ -592,6 +664,13 @@ impl Controller {
 		let can_execute = match &pending.action {
 			PendingConfirmAction::Send { text, .. } => state
 				.validate_external_text_send(pending.channel, text)
+				.is_ok(),
+			PendingConfirmAction::Forward {
+				from_channel,
+				message_id,
+				..
+			} => state
+				.validate_external_forward(*from_channel, *message_id, pending.channel)
 				.is_ok(),
 			PendingConfirmAction::CreateThread {
 				name,
@@ -654,6 +733,7 @@ impl Controller {
 											generation: pending.generation,
 											account_id: pending.account_id,
 											channel: pending.channel,
+											kind: InFlightKind::Send,
 											throttled: false,
 											deadline: now + POST_CONFIRM_SEND_TIMEOUT,
 											reply,
@@ -671,6 +751,70 @@ impl Controller {
 											detail: Some("Send could not be queued".into()),
 											retry_safe: true,
 										})));
+									return None;
+								}
+							}
+						}
+						PendingConfirmAction::Forward {
+							from_channel,
+							message_id,
+							reply,
+						} => {
+							if let Err(reason) = state.validate_external_forward(
+								from_channel,
+								message_id,
+								pending.channel,
+							) {
+								let _ = reply.send(Response::ok(ResponseData::Forward(
+									ForwardResult {
+										account_id: pending.account_id.to_string(),
+										from_channel_id: from_channel.to_string(),
+										source_message_id: message_id.to_string(),
+										to_channel_id: pending.channel.to_string(),
+										status: SendStatus::Failed,
+										message_id: None,
+										detail: Some(reason.into()),
+										retry_safe: true,
+									},
+								)));
+								return None;
+							}
+							match state.prepare_external_forward(
+								from_channel,
+								message_id,
+								pending.channel,
+							) {
+								Some(command) => {
+									if let Command::Forward { ref nonce, .. } = command {
+										self.in_flight_sends.push(InFlightSend {
+											nonce: nonce.clone(),
+											generation: pending.generation,
+											account_id: pending.account_id,
+											channel: pending.channel,
+											kind: InFlightKind::Forward {
+												from_channel,
+												source_message: message_id,
+											},
+											throttled: false,
+											deadline: now + POST_CONFIRM_SEND_TIMEOUT,
+											reply,
+										});
+									}
+									return Some(command);
+								}
+								None => {
+									let _ = reply.send(Response::ok(ResponseData::Forward(
+										ForwardResult {
+											account_id: pending.account_id.to_string(),
+											from_channel_id: from_channel.to_string(),
+											source_message_id: message_id.to_string(),
+											to_channel_id: pending.channel.to_string(),
+											status: SendStatus::Failed,
+											message_id: None,
+											detail: Some("Forward could not be queued".into()),
+											retry_safe: true,
+										},
+									)));
 									return None;
 								}
 							}
@@ -747,20 +891,13 @@ impl Controller {
 					SendStatus::Unknown
 				};
 				let detail = if expired && send.throttled {
-					"Discord rate-limited the send; outcome is unconfirmed"
+					"Discord rate-limited the request; outcome is unconfirmed"
 				} else if account_changed {
-					"Signed-in account changed before send confirmation"
+					"Signed-in account changed before confirmation"
 				} else {
-					"Timed out waiting for Discord send confirmation"
+					"Timed out waiting for Discord confirmation"
 				};
-				let _ = send.reply.send(Response::ok(ResponseData::Send(SendResult {
-					account_id: send.account_id.to_string(),
-					channel_id: send.channel.to_string(),
-					status,
-					message_id: None,
-					detail: Some(detail.into()),
-					retry_safe: false,
-				})));
+				send.finish(status, None, Some(detail.into()), false);
 			} else {
 				index += 1;
 			}
@@ -891,6 +1028,7 @@ impl Controller {
 									generation: state.generation,
 									account_id,
 									channel: channel_id,
+									kind: InFlightKind::Send,
 									throttled: false,
 									deadline: now + POST_CONFIRM_SEND_TIMEOUT,
 									reply,
@@ -949,6 +1087,158 @@ impl Controller {
 					action: PendingConfirmAction::Send {
 						text: params.text,
 						reply_to,
+						reply,
+					},
+				});
+				if tray_window.hidden {
+					tray_window.restore(ctx);
+				}
+				ctx.request_repaint();
+			}
+			UiRequest::Forward { params, reply } => {
+				if state.auth != AuthState::Authenticated {
+					let _ = reply.send(Response::err(
+						ErrorCode::NotAuthenticated,
+						"Sign in to Serein first",
+					));
+					return None;
+				}
+				if connection.is_none() && !state.demo {
+					let _ = reply.send(Response::err(
+						ErrorCode::NotConnected,
+						"Serein is not connected to Discord",
+					));
+					return None;
+				}
+				let (Some(from_channel), Some(message_id), Some(to_channel)) = (
+					parse_snowflake(&params.from_channel),
+					parse_snowflake(&params.message_id),
+					parse_snowflake(&params.to_channel),
+				) else {
+					let _ = reply.send(Response::err(
+						ErrorCode::InvalidRequest,
+						"Invalid channel or message ID",
+					));
+					return None;
+				};
+				if !allowed.contains(&from_channel)
+					|| !state.can_read_history(from_channel)
+					|| !allowed.contains(&to_channel)
+					|| !state.can_view(to_channel)
+				{
+					let _ = reply.send(Response::err(
+						ErrorCode::NotAllowed,
+						"Both source and destination conversations must be allowed for local tools",
+					));
+					return None;
+				}
+				if self.in_flight_sends.len() >= MAX_IN_FLIGHT_SENDS {
+					let _ = reply.send(Response::err(
+						ErrorCode::Busy,
+						"Too many local send requests are awaiting completion",
+					));
+					return None;
+				}
+				if let Err(reason) =
+					state.validate_external_forward(from_channel, message_id, to_channel)
+				{
+					let _ = reply.send(Response::err(ErrorCode::Forbidden, reason));
+					return None;
+				}
+				let Some(account_id) = state.user.as_ref().map(|user| user.id) else {
+					let _ = reply.send(Response::err(
+						ErrorCode::NotAuthenticated,
+						"Sign in to Serein first",
+					));
+					return None;
+				};
+				if self.auto_send {
+					return match state.prepare_external_forward(
+						from_channel,
+						message_id,
+						to_channel,
+					) {
+						Some(command) => {
+							if let Command::Forward { ref nonce, .. } = command {
+								self.in_flight_sends.push(InFlightSend {
+									nonce: nonce.clone(),
+									generation: state.generation,
+									account_id,
+									channel: to_channel,
+									kind: InFlightKind::Forward {
+										from_channel,
+										source_message: message_id,
+									},
+									throttled: false,
+									deadline: now + POST_CONFIRM_SEND_TIMEOUT,
+									reply,
+								});
+							}
+							Some(command)
+						}
+						None => {
+							let _ =
+								reply.send(Response::ok(ResponseData::Forward(ForwardResult {
+									account_id: account_id.to_string(),
+									from_channel_id: from_channel.to_string(),
+									source_message_id: message_id.to_string(),
+									to_channel_id: to_channel.to_string(),
+									status: SendStatus::Failed,
+									message_id: None,
+									detail: Some("Forward could not be queued".into()),
+									retry_safe: true,
+								})));
+							None
+						}
+					};
+				}
+				if self.pending_confirm.is_some() {
+					let _ = reply.send(Response::err(
+						ErrorCode::Busy,
+						"Another local action is awaiting confirmation",
+					));
+					return None;
+				}
+				let source_label = state.channel(from_channel).map_or_else(
+					|| from_channel.to_string(),
+					|c| ui::agent_control::channel_label(state, c),
+				);
+				let destination_label = state.channel(to_channel).map_or_else(
+					|| to_channel.to_string(),
+					|c| ui::agent_control::channel_label(state, c),
+				);
+				let preview = state
+					.message(message_id)
+					.filter(|m| m.channel == from_channel && !m.content.trim().is_empty())
+					.map(|m| truncate_utf8(&m.content, FORWARD_PREVIEW_MAX_BYTES).0);
+				let prompt_id = self.next_prompt_id;
+				self.next_prompt_id = self.next_prompt_id.wrapping_add(1).max(1);
+				let timeout =
+					Duration::from_millis(params.timeout_ms.unwrap_or(DEFAULT_SEND_TIMEOUT_MS));
+				messaging.agent_confirm_prompt = Some(ui::agent_control::AgentConfirmPrompt {
+					id: prompt_id,
+					generation: state.generation,
+					account: account_id,
+					channel: to_channel,
+					destination_label,
+					can_execute: true,
+					kind: ui::agent_control::AgentConfirmKind::Forward {
+						source_channel: from_channel,
+						source_label,
+						message_id,
+						preview,
+					},
+				});
+				messaging.agent_confirm_decision = None;
+				self.pending_confirm = Some(PendingConfirm {
+					id: prompt_id,
+					generation: state.generation,
+					account_id,
+					channel: to_channel,
+					deadline: now + timeout,
+					action: PendingConfirmAction::Forward {
+						from_channel,
+						message_id,
 						reply,
 					},
 				});
@@ -1801,6 +2091,25 @@ async fn handle_client(
 				resp
 			}
 		}
+		Method::Forward(params) => {
+			let (tx, rx) = oneshot::channel();
+			if req_tx
+				.try_send(UiRequest::Forward { params, reply: tx })
+				.is_err()
+			{
+				Response::err(ErrorCode::Busy, "Serein IPC queue is full")
+			} else {
+				wake.request_repaint();
+				let selected = tokio::select! {
+					result = rx => result.ok(),
+					_ = read_peer_eof(&mut reader) => None,
+				};
+				let Some(resp) = selected else {
+					return;
+				};
+				resp
+			}
+		}
 		Method::CreateThread(params) => {
 			let (tx, rx) = oneshot::channel();
 			if req_tx
@@ -2279,6 +2588,7 @@ mod tests {
 					generation: 1,
 					account_id: Id(10),
 					channel: Id(5),
+					kind: InFlightKind::Send,
 					throttled: false,
 					deadline: Instant::now() + Duration::from_secs(30),
 					reply: tx,
@@ -2560,5 +2870,166 @@ mod tests {
 		assert!(!reg_rx2.try_recv().unwrap());
 		assert!(state.channel(Id(900_002)).is_some());
 		assert!(!messaging.agent_control_preferences.allows(Id(900_002)));
+	}
+
+	#[test]
+	fn forward_enforces_both_allowlists_confirmation_and_completion() {
+		let mut state = test_support::demo_state();
+		state.auth = AuthState::Authenticated;
+		state.demo = true;
+		let channels: Vec<Id> = state
+			.channels
+			.iter()
+			.filter(|c| {
+				c.supports_text() && state.can_read_history(c.id) && state.can_send_to(c.id)
+			})
+			.map(|c| c.id)
+			.take(2)
+			.collect();
+		let (from_channel, to_channel) = (channels[0], channels[1]);
+		let source_message = Id(555);
+		let ctx = egui::Context::default();
+		let mut messaging = ui::MessagingUi::default();
+		let mut tray = tray_window::State::default();
+		let mut controller = Controller::new(Err(std::io::Error::other("unused")));
+		controller.enabled = true;
+
+		let make_req = |reply| UiRequest::Forward {
+			params: ForwardParams {
+				from_channel: from_channel.to_string(),
+				message_id: source_message.to_string(),
+				to_channel: to_channel.to_string(),
+				timeout_ms: Some(DEFAULT_SEND_TIMEOUT_MS),
+			},
+			reply,
+		};
+
+		// Only source or only destination allowed must fail with NotAllowed.
+		for partial in [BTreeSet::from([from_channel]), BTreeSet::from([to_channel])] {
+			let mut allowed = partial;
+			let (tx, mut rx) = oneshot::channel();
+			let cmd = controller.handle_ui_request(
+				make_req(tx),
+				Instant::now(),
+				&ctx,
+				&mut state,
+				&mut messaging,
+				None,
+				&mut tray,
+				&mut allowed,
+			);
+			assert!(cmd.is_none());
+			assert_eq!(
+				rx.try_recv().unwrap().error.unwrap().code,
+				ErrorCode::NotAllowed
+			);
+		}
+
+		// Both allowed with auto_send = false opens Forward modal; revoking source rejects with NotAllowed.
+		let both = BTreeSet::from([from_channel, to_channel]);
+		let (tx1, mut rx1) = oneshot::channel();
+		let cmd = controller.handle_ui_request(
+			make_req(tx1),
+			Instant::now(),
+			&ctx,
+			&mut state,
+			&mut messaging,
+			None,
+			&mut tray,
+			&mut both.clone(),
+		);
+		assert!(cmd.is_none());
+		assert!(matches!(
+			messaging.agent_confirm_prompt.as_ref().map(|p| &p.kind),
+			Some(ui::agent_control::AgentConfirmKind::Forward {
+				source_channel,
+				message_id,
+				..
+			}) if *source_channel == from_channel && *message_id == source_message
+		));
+		let only_dest = BTreeSet::from([to_channel]);
+		controller.step_pending_confirm(
+			Instant::now(),
+			&ctx,
+			&mut state,
+			&mut messaging,
+			&only_dest,
+		);
+		assert_eq!(
+			rx1.try_recv().unwrap().error.unwrap().code,
+			ErrorCode::NotAllowed
+		);
+
+		// Cancel decision produces RejectedByUser on ForwardResult.
+		let (tx2, mut rx2) = oneshot::channel();
+		controller.handle_ui_request(
+			make_req(tx2),
+			Instant::now(),
+			&ctx,
+			&mut state,
+			&mut messaging,
+			None,
+			&mut tray,
+			&mut both.clone(),
+		);
+		let prompt_id = messaging.agent_confirm_prompt.as_ref().unwrap().id;
+		messaging.agent_confirm_decision =
+			Some(ui::agent_control::AgentConfirmDecision::Cancel(prompt_id));
+		controller.step_pending_confirm(Instant::now(), &ctx, &mut state, &mut messaging, &both);
+		let ResponseData::Forward(cancelled) = rx2.try_recv().unwrap().result.unwrap() else {
+			panic!("expected forward result");
+		};
+		assert_eq!(cancelled.status, SendStatus::RejectedByUser);
+		assert!(cancelled.retry_safe);
+
+		// auto_send = true emits Command::Forward directly and resolves ForwardResult on completion.
+		controller.auto_send = true;
+		let (tx3, mut rx3) = oneshot::channel();
+		let cmd = controller.handle_ui_request(
+			make_req(tx3),
+			Instant::now(),
+			&ctx,
+			&mut state,
+			&mut messaging,
+			None,
+			&mut tray,
+			&mut both.clone(),
+		);
+		let Some(Command::Forward {
+			source,
+			message,
+			channel,
+			nonce,
+			..
+		}) = cmd
+		else {
+			panic!("expected Command::Forward");
+		};
+		assert_eq!(
+			(source, message, channel),
+			(from_channel, source_message, to_channel)
+		);
+		assert!(messaging.agent_confirm_prompt.is_none());
+		controller.observe_event(
+			&state,
+			&Event::SendResult {
+				nonce,
+				result: Ok(sample_message(
+					888,
+					to_channel.0,
+					state.user.as_ref().unwrap().id.0,
+					None,
+				)),
+			},
+		);
+		let ResponseData::Forward(sent) = rx3.try_recv().unwrap().result.unwrap() else {
+			panic!("expected forward result");
+		};
+		assert_eq!(sent.status, SendStatus::Sent);
+		assert_eq!(sent.from_channel_id, from_channel.to_string());
+		assert_eq!(sent.source_message_id, source_message.to_string());
+		assert_eq!(sent.to_channel_id, to_channel.to_string());
+		assert_eq!(sent.message_id.as_deref(), Some("888"));
+		assert!(!sent.retry_safe);
 	}
 }
