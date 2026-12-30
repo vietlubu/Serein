@@ -6379,7 +6379,6 @@ impl TimelineView {
 									can_delete,
 									can_clear_embeds,
 									pin: (can_pin, state.is_pinned(message.channel, id)),
-									can_save: state.can_inbox(),
 									can_mark_read,
 									can_mark_unread,
 									can_speak: self.can_speak && translate,
@@ -6430,12 +6429,6 @@ impl TimelineView {
 								}
 								Some(Choice::Pin(pin)) => {
 									self.pin_request = Some((message.channel, id, pin));
-								}
-								Some(Choice::Save(due)) => {
-									self.save_request = Some((message.channel, id, due));
-								}
-								Some(Choice::CustomReminder) => {
-									self.reminder_custom = Some((message.channel, id));
 								}
 								Some(Choice::MarkRead) => self.mark_read = Some(id),
 								Some(Choice::MarkUnread) => self.mark_unread = Some(id),

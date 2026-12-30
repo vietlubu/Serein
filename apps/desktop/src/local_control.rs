@@ -1511,8 +1511,8 @@ fn handle_inbox(state: &State, allowed: &BTreeSet<Id>, params: &InboxParams) -> 
 		.iter()
 		.filter(|channel| {
 			allowed.contains(&channel.id)
-				&& state.can_read_history(channel.id)
-				&& state.inbox_unread(channel.id)
+				&& state
+					.inbox_row_eligible(client_core::notifications::InboxFilter::Unread, channel.id)
 		})
 		.map(|channel| (state.channel_activity(channel), channel.id))
 		.collect();

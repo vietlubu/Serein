@@ -6800,7 +6800,9 @@ impl MessagingUi {
 		if markdown::take_never_ask(&ctx) {
 			self.reading_preferences.confirm_external_links = false;
 		}
-		markdown::confirm_external_link(
+		let truncated = self.timeline.truncated_translation.is_some()
+			&& self.timeline.truncated_translation == self.timeline.browser_opening;
+		markdown::confirm_external_link_noting(
 			&ctx,
 			&mut self.timeline.browser_opening,
 			self.reading_preferences.confirm_external_links,
