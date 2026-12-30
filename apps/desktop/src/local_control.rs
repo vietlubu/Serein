@@ -9,11 +9,11 @@ use crate::{
 use agent_ipc::{
 	AccountInfo, ChannelFilter, ChannelInfo, ChannelsParams, ChannelsResult, CreateThreadParams,
 	CreateThreadResult, CreateThreadStatus, DEFAULT_CHANNELS_LIMIT, DEFAULT_INBOX_LIMIT,
-	DEFAULT_MESSAGES_LIMIT, DEFAULT_SEND_TIMEOUT_MS, DEFAULT_WAIT_TIMEOUT_MS, Endpoint, ErrorCode,
-	ForwardParams, ForwardResult, InboxEntry, InboxParams, InboxResult, MAX_RESPONSE_BYTES,
-	MessageItem, MessageSource, MessagesParams, MessagesResult, Method, Request, Response,
-	ResponseData, SendParams, SendResult, SendStatus, StatusResult, WaitEvent, WaitEventKind,
-	WaitParams, WaitResult, parse_snowflake, read_frame, truncate_utf8, write_frame,
+	DEFAULT_MESSAGES_LIMIT, DEFAULT_WAIT_TIMEOUT_MS, Endpoint, ErrorCode, ForwardParams,
+	ForwardResult, InboxEntry, InboxParams, InboxResult, MAX_RESPONSE_BYTES, MessageItem,
+	MessageSource, MessagesParams, MessagesResult, Method, Request, Response, ResponseData,
+	SendParams, SendResult, SendStatus, StatusResult, WaitEvent, WaitEventKind, WaitParams,
+	WaitResult, parse_snowflake, read_frame, truncate_utf8, write_frame,
 };
 use client_core::{
 	Command, Event, Reply, State,
@@ -40,9 +40,25 @@ const REQUEST_QUEUE: usize = 16;
 const REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(5);
 const POST_CONFIRM_SEND_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_IN_FLIGHT_SENDS: usize = 8;
+const MAX_STAGED_THREAD_CREATES: usize = 4;
 const RESPONSE_BUDGET_SLACK: usize = 8 * 1024;
 const PREVIEW_MAX_BYTES: usize = 200;
 const FORWARD_PREVIEW_MAX_BYTES: usize = 500;
+const ALERT_TITLE_BYTES: usize = 256;
+const ALERT_BODY_BYTES: usize = 512;
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DraftAlert {
+	pub channel: Id,
+	pub title: String,
+	pub body: String,
+}
+
+#[derive(Default)]
+pub struct PumpOutput {
+	pub commands: Vec<Command>,
+	pub alerts: Vec<DraftAlert>,
+}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct SessionSnapshot {
@@ -100,6 +116,11 @@ enum UiRequest {
 		permissions: Option<model::permissions::Channel>,
 		reply: oneshot::Sender<bool>,
 	},
+	StagedThreadOutcome {
+		account_id: Id,
+		generation: u64,
+		result: Result<String, String>,
+	},
 }
 
 enum MessagesDispatch {
@@ -140,150 +161,6 @@ enum WaitDispatch {
 		api: Option<Arc<DiscordApi>>,
 		events: broadcast::Receiver<AgentLiveEvent>,
 	},
-}
-
-enum PendingConfirmAction {
-	Send {
-		text: String,
-		reply_to: Option<Id>,
-		reply: oneshot::Sender<Response>,
-	},
-	Forward {
-		from_channel: Id,
-		message_id: Id,
-		reply: oneshot::Sender<Response>,
-	},
-	CreateThread {
-		guild: Id,
-		name: String,
-		message: Option<Id>,
-		private: bool,
-		api: Arc<DiscordApi>,
-		reply: oneshot::Sender<CreateThreadDispatch>,
-	},
-}
-
-impl PendingConfirmAction {
-	fn is_closed(&self) -> bool {
-		match self {
-			Self::Send { reply, .. } | Self::Forward { reply, .. } => reply.is_closed(),
-			Self::CreateThread { reply, .. } => reply.is_closed(),
-		}
-	}
-
-	fn send_error(self, code: ErrorCode, message: &'static str) {
-		match self {
-			Self::Send { reply, .. } | Self::Forward { reply, .. } => {
-				let _ = reply.send(Response::err(code, message));
-			}
-			Self::CreateThread { reply, .. } => {
-				let _ = reply.send(CreateThreadDispatch::Immediate(Response::err(
-					code, message,
-				)));
-			}
-		}
-	}
-
-	fn send_rejected(self, account_id: Id, channel: Id) {
-		match self {
-			Self::Send { reply, .. } => {
-				let _ = reply.send(Response::ok(ResponseData::Send(SendResult {
-					account_id: account_id.to_string(),
-					channel_id: channel.to_string(),
-					status: SendStatus::RejectedByUser,
-					message_id: None,
-					detail: Some("Cancelled in Serein".into()),
-					retry_safe: true,
-				})));
-			}
-			Self::Forward {
-				from_channel,
-				message_id,
-				reply,
-			} => {
-				let _ = reply.send(Response::ok(ResponseData::Forward(ForwardResult {
-					account_id: account_id.to_string(),
-					from_channel_id: from_channel.to_string(),
-					source_message_id: message_id.to_string(),
-					to_channel_id: channel.to_string(),
-					status: SendStatus::RejectedByUser,
-					message_id: None,
-					detail: Some("Cancelled in Serein".into()),
-					retry_safe: true,
-				})));
-			}
-			Self::CreateThread { private, reply, .. } => {
-				let _ = reply.send(CreateThreadDispatch::Immediate(Response::ok(
-					ResponseData::CreateThread(CreateThreadResult {
-						account_id: account_id.to_string(),
-						channel_id: channel.to_string(),
-						status: CreateThreadStatus::RejectedByUser,
-						thread_id: None,
-						thread_name: None,
-						private,
-						allowed: false,
-						detail: Some("Cancelled in Serein".into()),
-						retry_safe: true,
-					}),
-				)));
-			}
-		}
-	}
-
-	fn send_timed_out(self, account_id: Id, channel: Id) {
-		match self {
-			Self::Send { reply, .. } => {
-				let _ = reply.send(Response::ok(ResponseData::Send(SendResult {
-					account_id: account_id.to_string(),
-					channel_id: channel.to_string(),
-					status: SendStatus::ConfirmationTimedOut,
-					message_id: None,
-					detail: Some("Confirmation timed out in Serein".into()),
-					retry_safe: true,
-				})));
-			}
-			Self::Forward {
-				from_channel,
-				message_id,
-				reply,
-			} => {
-				let _ = reply.send(Response::ok(ResponseData::Forward(ForwardResult {
-					account_id: account_id.to_string(),
-					from_channel_id: from_channel.to_string(),
-					source_message_id: message_id.to_string(),
-					to_channel_id: channel.to_string(),
-					status: SendStatus::ConfirmationTimedOut,
-					message_id: None,
-					detail: Some("Confirmation timed out in Serein".into()),
-					retry_safe: true,
-				})));
-			}
-			Self::CreateThread { private, reply, .. } => {
-				let _ = reply.send(CreateThreadDispatch::Immediate(Response::ok(
-					ResponseData::CreateThread(CreateThreadResult {
-						account_id: account_id.to_string(),
-						channel_id: channel.to_string(),
-						status: CreateThreadStatus::ConfirmationTimedOut,
-						thread_id: None,
-						thread_name: None,
-						private,
-						allowed: false,
-						detail: Some("Confirmation timed out in Serein".into()),
-						retry_safe: true,
-					}),
-				)));
-			}
-		}
-	}
-}
-
-struct PendingConfirm {
-	id: u64,
-	generation: u64,
-	account_id: Id,
-	channel: Id,
-	deadline: Instant,
-	action: PendingConfirmAction,
 }
 
 enum InFlightKind {
@@ -358,8 +235,8 @@ pub struct Controller {
 	session_tx: watch::Sender<SessionSnapshot>,
 	req_tx: mpsc::Sender<UiRequest>,
 	req_rx: mpsc::Receiver<UiRequest>,
-	next_prompt_id: u64,
-	pending_confirm: Option<PendingConfirm>,
+	next_draft_id: u64,
+	staged_thread_permits: Arc<Semaphore>,
 	in_flight_sends: Vec<InFlightSend>,
 }
 
@@ -389,8 +266,8 @@ impl Controller {
 			session_tx,
 			req_tx,
 			req_rx,
-			next_prompt_id: 1,
-			pending_confirm: None,
+			next_draft_id: 1,
+			staged_thread_permits: Arc::new(Semaphore::new(MAX_STAGED_THREAD_CREATES)),
 			in_flight_sends: Vec::new(),
 		}
 	}
@@ -405,25 +282,15 @@ impl Controller {
 
 	fn stop_listener(&mut self, messaging: &mut ui::MessagingUi) {
 		self.listener = None;
-		if let Some(pending) = self.pending_confirm.take() {
-			pending
-				.action
-				.send_error(ErrorCode::Disabled, "Local agent control was disabled");
-		}
-		messaging.agent_confirm_prompt = None;
-		messaging.agent_confirm_decision = None;
+		messaging.agent_staged_drafts.clear();
+		messaging.agent_draft_action = None;
 	}
 
-	/// Resolve all pending and in-flight requests when the active Discord connection stops.
+	/// Resolve all in-flight requests and clear staged drafts when the Discord connection stops.
 	pub fn on_connection_stopped(&mut self, messaging: &mut ui::MessagingUi) {
 		self.storage_error = None;
-		if let Some(pending) = self.pending_confirm.take() {
-			pending
-				.action
-				.send_error(ErrorCode::NotConnected, "Connection to Discord stopped");
-		}
-		messaging.agent_confirm_prompt = None;
-		messaging.agent_confirm_decision = None;
+		messaging.agent_staged_drafts.clear();
+		messaging.agent_draft_action = None;
 		for send in self.in_flight_sends.drain(..) {
 			send.finish(
 				SendStatus::Unknown,
@@ -506,8 +373,8 @@ impl Controller {
 		});
 	}
 
-	/// Drain IPC requests, update listener state, and advance send/thread confirmations.
-	/// Returns optional `Command::Send` to dispatch through the normal desktop pipeline.
+	/// Drain IPC requests, update listener state, and advance staged agent drafts.
+	/// Returns commands to dispatch through the normal desktop pipeline plus OS draft alerts.
 	pub fn pump(
 		&mut self,
 		runtime: &Handle,
@@ -515,9 +382,9 @@ impl Controller {
 		state: &mut State,
 		messaging: &mut ui::MessagingUi,
 		connection: Option<&Connection>,
-		tray_window: &mut tray_window::State,
-	) -> Vec<Command> {
-		let mut outgoing = Vec::new();
+		tray_window: &tray_window::State,
+	) -> PumpOutput {
+		let mut output = PumpOutput::default();
 		let mut allowed_set: BTreeSet<Id> = messaging
 			.agent_control_preferences
 			.allowed_channels
@@ -567,13 +434,15 @@ impl Controller {
 		// Publish updated session snapshot to background wait/messages tasks.
 		self.publish_session_snapshot(state.generation, account_id, &allowed_set);
 
-		// Advance pending confirmation modal.
-		let now = Instant::now();
-		if let Some(cmd) = self.step_pending_confirm(now, ctx, state, messaging, &allowed_set) {
-			outgoing.push(cmd);
+		// Prune, revalidate, and act on staged agent drafts.
+		if let Some(cmd) =
+			self.step_staged_drafts(runtime, ctx, state, messaging, connection, &allowed_set)
+		{
+			output.commands.push(cmd);
 		}
 
-		// Expire or invalidate in-flight sends.
+		// Expire or invalidate in-flight direct sends.
+		let now = Instant::now();
 		self.step_in_flight_sends(now, ctx, state);
 
 		// Drain incoming IPC requests (bounded per frame).
@@ -591,288 +460,275 @@ impl Controller {
 				connection,
 				tray_window,
 				&mut allowed_set,
+				&mut output.alerts,
 			) {
-				outgoing.push(cmd);
+				output.commands.push(cmd);
 			}
 		}
 		if allowed_set.len() != before_allowed {
 			self.publish_session_snapshot(state.generation, account_id, &allowed_set);
 		}
 
-		outgoing
+		output
 	}
 
-	fn step_pending_confirm(
+	#[allow(clippy::too_many_arguments)]
+	fn stage_draft(
 		&mut self,
-		now: Instant,
+		ctx: &egui::Context,
+		state: &State,
+		messaging: &mut ui::MessagingUi,
+		tray_window: &tray_window::State,
+		account_id: Id,
+		channel: Id,
+		kind: ui::agent_control::AgentDraftKind,
+		alerts: &mut Vec<DraftAlert>,
+	) -> bool {
+		if messaging.agent_staged_drafts.len() >= ui::agent_control::MAX_STAGED_DRAFTS {
+			return false;
+		}
+		let destination_label = state.channel(channel).map_or_else(
+			|| channel.to_string(),
+			|c| ui::agent_control::channel_label(state, c),
+		);
+		let draft_id = self.next_draft_id;
+		self.next_draft_id = self.next_draft_id.wrapping_add(1).max(1);
+		let draft = ui::agent_control::AgentStagedDraft {
+			id: draft_id,
+			generation: state.generation,
+			account: account_id,
+			channel,
+			destination_label,
+			can_execute: true,
+			kind,
+		};
+		if !is_channel_visible(ctx, state, messaging, tray_window, channel) {
+			alerts.push(build_staged_alert(&draft));
+		}
+		messaging.agent_staged_drafts.push(draft);
+		ctx.request_repaint();
+		true
+	}
+
+	fn step_staged_drafts(
+		&mut self,
+		runtime: &Handle,
 		ctx: &egui::Context,
 		state: &mut State,
 		messaging: &mut ui::MessagingUi,
+		connection: Option<&Connection>,
 		allowed: &BTreeSet<Id>,
 	) -> Option<Command> {
-		let pending = self.pending_confirm.as_ref()?;
+		if !self.enabled || state.auth != AuthState::Authenticated {
+			messaging.agent_staged_drafts.clear();
+			messaging.agent_draft_action = None;
+			return None;
+		}
 		let current_account = state.user.as_ref().map(|user| user.id);
+		messaging.agent_staged_drafts.retain(|draft| {
+			let source_allowed = match &draft.kind {
+				ui::agent_control::AgentDraftKind::Forward { source_channel, .. } => {
+					allowed.contains(source_channel)
+				}
+				_ => true,
+			};
+			draft.generation == state.generation
+				&& current_account == Some(draft.account)
+				&& allowed.contains(&draft.channel)
+				&& source_allowed
+		});
 
-		if pending.action.is_closed() {
-			self.pending_confirm = None;
-			messaging.agent_confirm_prompt = None;
-			messaging.agent_confirm_decision = None;
-			return None;
-		}
-		if !self.enabled {
-			let pending = self.pending_confirm.take()?;
-			messaging.agent_confirm_prompt = None;
-			messaging.agent_confirm_decision = None;
-			pending
-				.action
-				.send_error(ErrorCode::Disabled, "Local agent control is off");
-			return None;
-		}
-		if pending.generation != state.generation || current_account != Some(pending.account_id) {
-			let pending = self.pending_confirm.take()?;
-			messaging.agent_confirm_prompt = None;
-			messaging.agent_confirm_decision = None;
-			pending
-				.action
-				.send_error(ErrorCode::AccountChanged, "Signed-in account changed");
-			return None;
-		}
-		let source_allowed = match &pending.action {
-			PendingConfirmAction::Forward { from_channel, .. } => allowed.contains(from_channel),
-			_ => true,
-		};
-		if !allowed.contains(&pending.channel) || !source_allowed {
-			let pending = self.pending_confirm.take()?;
-			messaging.agent_confirm_prompt = None;
-			messaging.agent_confirm_decision = None;
-			pending.action.send_error(
-				ErrorCode::NotAllowed,
-				"Conversation is no longer allowed for local tools",
-			);
-			return None;
-		}
-		if now >= pending.deadline {
-			let pending = self.pending_confirm.take()?;
-			messaging.agent_confirm_prompt = None;
-			messaging.agent_confirm_decision = None;
-			pending
-				.action
-				.send_timed_out(pending.account_id, pending.channel);
-			return None;
-		}
-
-		let can_execute = match &pending.action {
-			PendingConfirmAction::Send { text, .. } => state
-				.validate_external_text_send(pending.channel, text)
-				.is_ok(),
-			PendingConfirmAction::Forward {
-				from_channel,
-				message_id,
-				..
-			} => state
-				.validate_external_forward(*from_channel, *message_id, pending.channel)
-				.is_ok(),
-			PendingConfirmAction::CreateThread {
-				name,
-				message,
-				private,
-				..
-			} => state
-				.validate_external_thread_create(pending.channel, name, *message, *private)
-				.is_ok(),
-		};
-		if let Some(prompt) = &mut messaging.agent_confirm_prompt
-			&& prompt.id == pending.id
-		{
-			prompt.can_execute = can_execute;
+		let has_transport = connection.is_some() || state.demo;
+		let has_api = connection.is_some();
+		for draft in &mut messaging.agent_staged_drafts {
+			draft.can_execute = match &mut draft.kind {
+				ui::agent_control::AgentDraftKind::Send {
+					text, mass_mention, ..
+				} => {
+					*mass_mention = model::has_mass_mention(text);
+					has_transport
+						&& state
+							.validate_external_text_send(draft.channel, text)
+							.is_ok()
+				}
+				ui::agent_control::AgentDraftKind::Forward {
+					source_channel,
+					message_id,
+					..
+				} => {
+					has_transport
+						&& state
+							.validate_external_forward(*source_channel, *message_id, draft.channel)
+							.is_ok()
+				}
+				ui::agent_control::AgentDraftKind::CreateThread {
+					name,
+					starter_message,
+					private,
+					..
+				} => {
+					has_api
+						&& state
+							.validate_external_thread_create(
+								draft.channel,
+								name,
+								*starter_message,
+								*private,
+							)
+							.is_ok()
+				}
+			};
 		}
 
-		let decision = messaging.agent_confirm_decision.take();
-		if let Some(decision) = decision {
-			match decision {
-				ui::agent_control::AgentConfirmDecision::Cancel(id) if id == pending.id => {
-					let pending = self.pending_confirm.take()?;
-					messaging.agent_confirm_prompt = None;
-					pending
-						.action
-						.send_rejected(pending.account_id, pending.channel);
+		let action = messaging.agent_draft_action.take()?;
+		match action {
+			ui::agent_control::AgentDraftAction::Dismiss(id) => {
+				messaging.agent_staged_drafts.retain(|draft| draft.id != id);
+				None
+			}
+			ui::agent_control::AgentDraftAction::Send(id) => {
+				let index = messaging
+					.agent_staged_drafts
+					.iter()
+					.position(|draft| draft.id == id)?;
+				let channel = messaging.agent_staged_drafts[index].channel;
+				if !allowed.contains(&channel) {
+					messaging.agent_staged_drafts.remove(index);
 					return None;
 				}
-				ui::agent_control::AgentConfirmDecision::Confirm(id) if id == pending.id => {
-					let pending = self.pending_confirm.take()?;
-					messaging.agent_confirm_prompt = None;
-					match pending.action {
-						PendingConfirmAction::Send {
-							text,
-							reply_to,
-							reply,
-						} => {
-							if let Err(reason) =
-								state.validate_external_text_send(pending.channel, &text)
-							{
-								let _ = reply.send(Response::ok(ResponseData::Send(SendResult {
-									account_id: pending.account_id.to_string(),
-									channel_id: pending.channel.to_string(),
-									status: SendStatus::Failed,
-									message_id: None,
-									detail: Some(reason.into()),
-									retry_safe: true,
-								})));
-								return None;
-							}
-							let reply_ref = reply_to.map(Reply::to);
-							match state.prepare_confirmed_text_send(
-								pending.channel,
-								&text,
-								reply_ref,
-							) {
-								Some(command) => {
-									if let Command::Send { ref nonce, .. } = command {
-										self.in_flight_sends.push(InFlightSend {
-											nonce: nonce.clone(),
-											generation: pending.generation,
-											account_id: pending.account_id,
-											channel: pending.channel,
-											kind: InFlightKind::Send,
-											throttled: false,
-											deadline: now + POST_CONFIRM_SEND_TIMEOUT,
-											reply,
-										});
-									}
-									return Some(command);
-								}
-								None => {
-									let _ =
-										reply.send(Response::ok(ResponseData::Send(SendResult {
-											account_id: pending.account_id.to_string(),
-											channel_id: pending.channel.to_string(),
-											status: SendStatus::Failed,
-											message_id: None,
-											detail: Some("Send could not be queued".into()),
-											retry_safe: true,
-										})));
-									return None;
-								}
-							}
-						}
-						PendingConfirmAction::Forward {
-							from_channel,
-							message_id,
-							reply,
-						} => {
-							if let Err(reason) = state.validate_external_forward(
-								from_channel,
-								message_id,
-								pending.channel,
-							) {
-								let _ = reply.send(Response::ok(ResponseData::Forward(
-									ForwardResult {
-										account_id: pending.account_id.to_string(),
-										from_channel_id: from_channel.to_string(),
-										source_message_id: message_id.to_string(),
-										to_channel_id: pending.channel.to_string(),
-										status: SendStatus::Failed,
-										message_id: None,
-										detail: Some(reason.into()),
-										retry_safe: true,
-									},
-								)));
-								return None;
-							}
-							match state.prepare_external_forward(
-								from_channel,
-								message_id,
-								pending.channel,
-							) {
-								Some(command) => {
-									if let Command::Forward { ref nonce, .. } = command {
-										self.in_flight_sends.push(InFlightSend {
-											nonce: nonce.clone(),
-											generation: pending.generation,
-											account_id: pending.account_id,
-											channel: pending.channel,
-											kind: InFlightKind::Forward {
-												from_channel,
-												source_message: message_id,
-											},
-											throttled: false,
-											deadline: now + POST_CONFIRM_SEND_TIMEOUT,
-											reply,
-										});
-									}
-									return Some(command);
-								}
-								None => {
-									let _ = reply.send(Response::ok(ResponseData::Forward(
-										ForwardResult {
-											account_id: pending.account_id.to_string(),
-											from_channel_id: from_channel.to_string(),
-											source_message_id: message_id.to_string(),
-											to_channel_id: pending.channel.to_string(),
-											status: SendStatus::Failed,
-											message_id: None,
-											detail: Some("Forward could not be queued".into()),
-											retry_safe: true,
-										},
-									)));
-									return None;
-								}
-							}
-						}
-						PendingConfirmAction::CreateThread {
-							guild,
-							name,
-							message,
-							private,
-							api,
-							reply,
-						} => {
-							if let Err(reason) = state.validate_external_thread_create(
-								pending.channel,
-								&name,
-								message,
-								private,
-							) {
-								let _ = reply.send(CreateThreadDispatch::Immediate(Response::ok(
-									ResponseData::CreateThread(CreateThreadResult {
-										account_id: pending.account_id.to_string(),
-										channel_id: pending.channel.to_string(),
-										status: CreateThreadStatus::Failed,
-										thread_id: None,
-										thread_name: None,
-										private,
-										allowed: false,
-										detail: Some(reason.into()),
-										retry_safe: true,
-									}),
-								)));
-								return None;
-							}
-							let _ = reply.send(CreateThreadDispatch::Execute {
-								account_id: pending.account_id,
-								generation: pending.generation,
-								guild,
-								channel: pending.channel,
-								name,
-								message,
-								private,
-								api,
-							});
+				match &messaging.agent_staged_drafts[index].kind {
+					ui::agent_control::AgentDraftKind::Send { text, reply_to, .. } => {
+						if let Err(reason) = state.validate_external_text_send(channel, text) {
+							messaging.toasts.push(ui::design::Level::Error, reason);
 							return None;
 						}
+						let text = text.clone();
+						let reply_ref = (*reply_to).map(Reply::to);
+						match state.prepare_confirmed_text_send(channel, &text, reply_ref) {
+							Some(command) => {
+								messaging.agent_staged_drafts.remove(index);
+								Some(command)
+							}
+							None => {
+								messaging
+									.toasts
+									.push(ui::design::Level::Error, "Send could not be queued");
+								None
+							}
+						}
+					}
+					ui::agent_control::AgentDraftKind::Forward {
+						source_channel,
+						message_id,
+						..
+					} => {
+						let (source_channel, message_id) = (*source_channel, *message_id);
+						if !allowed.contains(&source_channel) {
+							messaging.agent_staged_drafts.remove(index);
+							return None;
+						}
+						if let Err(reason) =
+							state.validate_external_forward(source_channel, message_id, channel)
+						{
+							messaging.toasts.push(ui::design::Level::Error, reason);
+							return None;
+						}
+						match state.prepare_external_forward(source_channel, message_id, channel) {
+							Some(command) => {
+								messaging.agent_staged_drafts.remove(index);
+								Some(command)
+							}
+							None => {
+								messaging
+									.toasts
+									.push(ui::design::Level::Error, "Forward could not be queued");
+								None
+							}
+						}
+					}
+					ui::agent_control::AgentDraftKind::CreateThread {
+						name,
+						starter_message,
+						private,
+						..
+					} => {
+						let (name, starter_message, private) =
+							(name.clone(), *starter_message, *private);
+						let guild = match state.validate_external_thread_create(
+							channel,
+							&name,
+							starter_message,
+							private,
+						) {
+							Ok(guild) => guild,
+							Err(reason) => {
+								messaging.toasts.push(ui::design::Level::Error, reason);
+								return None;
+							}
+						};
+						let Some(api) = connection.and_then(|conn| conn.agent_api.borrow().clone())
+						else {
+							messaging.toasts.push(
+								ui::design::Level::Error,
+								"Serein is not connected to Discord",
+							);
+							return None;
+						};
+						let Ok(permit) = self.staged_thread_permits.clone().try_acquire_owned()
+						else {
+							messaging.toasts.push(
+								ui::design::Level::Error,
+								"Too many thread creations are in progress",
+							);
+							return None;
+						};
+						let account_id = messaging.agent_staged_drafts[index].account;
+						let generation = messaging.agent_staged_drafts[index].generation;
+						messaging.agent_staged_drafts.remove(index);
+						let req_tx = self.req_tx.clone();
+						let wake = ctx.clone();
+						runtime.spawn(async move {
+							let _permit = permit;
+							let result = match api
+								.create_thread(guild, channel, name, starter_message, private)
+								.await
+							{
+								Ok((thread, permissions)) => {
+									let thread_name = thread.name.clone();
+									let (reg_tx, reg_rx) = oneshot::channel();
+									if req_tx
+										.try_send(UiRequest::RegisterCreatedThread {
+											account_id,
+											generation,
+											thread,
+											permissions,
+											reply: reg_tx,
+										})
+										.is_ok()
+									{
+										wake.request_repaint();
+										let _ =
+											tokio::time::timeout(Duration::from_secs(5), reg_rx)
+												.await;
+									}
+									Ok(thread_name)
+								}
+								Err(failure) => Err(map_create_thread_error(failure).1),
+							};
+							let _ = req_tx.try_send(UiRequest::StagedThreadOutcome {
+								account_id,
+								generation,
+								result,
+							});
+							wake.request_repaint();
+						});
+						None
 					}
 				}
-				_ => {}
 			}
+			ui::agent_control::AgentDraftAction::OpenChannel(_)
+			| ui::agent_control::AgentDraftAction::JumpToMessage(_) => None,
 		}
-
-		ctx.request_repaint_after(
-			pending
-				.deadline
-				.saturating_duration_since(now)
-				.min(Duration::from_secs(1)),
-		);
-		None
 	}
 
 	fn step_in_flight_sends(&mut self, now: Instant, ctx: &egui::Context, state: &State) {
@@ -916,8 +772,9 @@ impl Controller {
 		state: &mut State,
 		messaging: &mut ui::MessagingUi,
 		connection: Option<&Connection>,
-		tray_window: &mut tray_window::State,
+		tray_window: &tray_window::State,
 		allowed: &mut BTreeSet<Id>,
+		alerts: &mut Vec<DraftAlert>,
 	) -> Option<Command> {
 		match request {
 			UiRequest::Status { reply } => {
@@ -928,6 +785,7 @@ impl Controller {
 					name: user.name.clone(),
 				});
 				let allowed_count = if authenticated { allowed.len() } else { 0 };
+				let staged_count = messaging.agent_staged_drafts.len();
 				let _ = reply.send(Response::ok(ResponseData::Status(StatusResult {
 					protocol_version: agent_ipc::PROTOCOL_VERSION,
 					connected,
@@ -936,7 +794,8 @@ impl Controller {
 					account,
 					allowed_channel_count: allowed_count,
 					socket: self.endpoint_label.clone(),
-					pending_send_confirmation: self.pending_confirm.is_some(),
+					pending_send_confirmation: staged_count > 0,
+					staged_draft_count: staged_count,
 					auto_send: self.auto_send,
 				})));
 			}
@@ -994,13 +853,6 @@ impl Controller {
 					},
 					None => None,
 				};
-				if self.in_flight_sends.len() >= MAX_IN_FLIGHT_SENDS {
-					let _ = reply.send(Response::err(
-						ErrorCode::Busy,
-						"Too many local send requests are awaiting completion",
-					));
-					return None;
-				}
 				if let Err(reason) = state.validate_external_text_send(channel_id, &params.text) {
 					let _ = reply.send(Response::err(ErrorCode::Forbidden, reason));
 					return None;
@@ -1013,8 +865,15 @@ impl Controller {
 					return None;
 				};
 				let mass_mention = model::has_mass_mention(&params.text);
-				let requires_confirmation = !self.auto_send || mass_mention;
-				if !requires_confirmation {
+				let requires_review = !self.auto_send || mass_mention;
+				if !requires_review {
+					if self.in_flight_sends.len() >= MAX_IN_FLIGHT_SENDS {
+						let _ = reply.send(Response::err(
+							ErrorCode::Busy,
+							"Too many local send requests are awaiting completion",
+						));
+						return None;
+					}
 					let reply_ref = reply_to.map(Reply::to);
 					return match state.prepare_confirmed_text_send(
 						channel_id,
@@ -1049,51 +908,34 @@ impl Controller {
 						}
 					};
 				}
-				if self.pending_confirm.is_some() {
-					let _ = reply.send(Response::err(
-						ErrorCode::Busy,
-						"Another local action is awaiting confirmation",
-					));
-					return None;
-				}
-				let destination_label = state.channel(channel_id).map_or_else(
-					|| channel_id.to_string(),
-					|c| ui::agent_control::channel_label(state, c),
-				);
-				let prompt_id = self.next_prompt_id;
-				self.next_prompt_id = self.next_prompt_id.wrapping_add(1).max(1);
-				let timeout =
-					Duration::from_millis(params.timeout_ms.unwrap_or(DEFAULT_SEND_TIMEOUT_MS));
-				messaging.agent_confirm_prompt = Some(ui::agent_control::AgentConfirmPrompt {
-					id: prompt_id,
-					generation: state.generation,
-					account: account_id,
-					channel: channel_id,
-					destination_label,
-					can_execute: true,
-					kind: ui::agent_control::AgentConfirmKind::Send {
-						text: params.text.clone(),
+				if self.stage_draft(
+					ctx,
+					state,
+					messaging,
+					tray_window,
+					account_id,
+					channel_id,
+					ui::agent_control::AgentDraftKind::Send {
+						text: params.text,
 						reply_to,
 						mass_mention,
 					},
-				});
-				messaging.agent_confirm_decision = None;
-				self.pending_confirm = Some(PendingConfirm {
-					id: prompt_id,
-					generation: state.generation,
-					account_id,
-					channel: channel_id,
-					deadline: now + timeout,
-					action: PendingConfirmAction::Send {
-						text: params.text,
-						reply_to,
-						reply,
-					},
-				});
-				if tray_window.hidden {
-					tray_window.restore(ctx);
+					alerts,
+				) {
+					let _ = reply.send(Response::ok(ResponseData::Send(SendResult {
+						account_id: account_id.to_string(),
+						channel_id: channel_id.to_string(),
+						status: SendStatus::Staged,
+						message_id: None,
+						detail: Some("Staged as draft in Serein".into()),
+						retry_safe: false,
+					})));
+				} else {
+					let _ = reply.send(Response::err(
+						ErrorCode::Busy,
+						"Too many staged agent drafts awaiting review",
+					));
 				}
-				ctx.request_repaint();
 			}
 			UiRequest::Forward { params, reply } => {
 				if state.auth != AuthState::Authenticated {
@@ -1132,13 +974,6 @@ impl Controller {
 					));
 					return None;
 				}
-				if self.in_flight_sends.len() >= MAX_IN_FLIGHT_SENDS {
-					let _ = reply.send(Response::err(
-						ErrorCode::Busy,
-						"Too many local send requests are awaiting completion",
-					));
-					return None;
-				}
 				if let Err(reason) =
 					state.validate_external_forward(from_channel, message_id, to_channel)
 				{
@@ -1153,6 +988,13 @@ impl Controller {
 					return None;
 				};
 				if self.auto_send {
+					if self.in_flight_sends.len() >= MAX_IN_FLIGHT_SENDS {
+						let _ = reply.send(Response::err(
+							ErrorCode::Busy,
+							"Too many local send requests are awaiting completion",
+						));
+						return None;
+					}
 					return match state.prepare_external_forward(
 						from_channel,
 						message_id,
@@ -1192,73 +1034,58 @@ impl Controller {
 						}
 					};
 				}
-				if self.pending_confirm.is_some() {
-					let _ = reply.send(Response::err(
-						ErrorCode::Busy,
-						"Another local action is awaiting confirmation",
-					));
-					return None;
-				}
 				let source_label = state.channel(from_channel).map_or_else(
 					|| from_channel.to_string(),
-					|c| ui::agent_control::channel_label(state, c),
-				);
-				let destination_label = state.channel(to_channel).map_or_else(
-					|| to_channel.to_string(),
 					|c| ui::agent_control::channel_label(state, c),
 				);
 				let preview = state
 					.message(message_id)
 					.filter(|m| m.channel == from_channel && !m.content.trim().is_empty())
 					.map(|m| truncate_utf8(&m.content, FORWARD_PREVIEW_MAX_BYTES).0);
-				let prompt_id = self.next_prompt_id;
-				self.next_prompt_id = self.next_prompt_id.wrapping_add(1).max(1);
-				let timeout =
-					Duration::from_millis(params.timeout_ms.unwrap_or(DEFAULT_SEND_TIMEOUT_MS));
-				messaging.agent_confirm_prompt = Some(ui::agent_control::AgentConfirmPrompt {
-					id: prompt_id,
-					generation: state.generation,
-					account: account_id,
-					channel: to_channel,
-					destination_label,
-					can_execute: true,
-					kind: ui::agent_control::AgentConfirmKind::Forward {
+				if self.stage_draft(
+					ctx,
+					state,
+					messaging,
+					tray_window,
+					account_id,
+					to_channel,
+					ui::agent_control::AgentDraftKind::Forward {
 						source_channel: from_channel,
 						source_label,
 						message_id,
 						preview,
 					},
-				});
-				messaging.agent_confirm_decision = None;
-				self.pending_confirm = Some(PendingConfirm {
-					id: prompt_id,
-					generation: state.generation,
-					account_id,
-					channel: to_channel,
-					deadline: now + timeout,
-					action: PendingConfirmAction::Forward {
-						from_channel,
-						message_id,
-						reply,
-					},
-				});
-				if tray_window.hidden {
-					tray_window.restore(ctx);
+					alerts,
+				) {
+					let _ = reply.send(Response::ok(ResponseData::Forward(ForwardResult {
+						account_id: account_id.to_string(),
+						from_channel_id: from_channel.to_string(),
+						source_message_id: message_id.to_string(),
+						to_channel_id: to_channel.to_string(),
+						status: SendStatus::Staged,
+						message_id: None,
+						detail: Some("Staged as draft in Serein".into()),
+						retry_safe: false,
+					})));
+				} else {
+					let _ = reply.send(Response::err(
+						ErrorCode::Busy,
+						"Too many staged agent drafts awaiting review",
+					));
 				}
-				ctx.request_repaint();
 			}
 			UiRequest::CreateThread { params, reply } => {
 				let api = connection.and_then(|conn| conn.agent_api.borrow().clone());
 				self.handle_create_thread_request(
 					params,
 					reply,
-					now,
 					ctx,
 					state,
 					messaging,
 					api,
 					tray_window,
 					allowed,
+					alerts,
 				);
 			}
 			UiRequest::RegisterCreatedThread {
@@ -1285,6 +1112,30 @@ impl Controller {
 				};
 				let _ = reply.send(allowed_now);
 			}
+			UiRequest::StagedThreadOutcome {
+				account_id,
+				generation,
+				result,
+			} => {
+				if state.generation == generation
+					&& state.user.as_ref().map(|u| u.id) == Some(account_id)
+				{
+					match result {
+						Ok(thread_name) => {
+							messaging.toasts.push(
+								ui::design::Level::Success,
+								ui::i18n::translate_args(
+									"agent-control-thread-created-toast",
+									&[("name", &thread_name)],
+								),
+							);
+						}
+						Err(detail) => {
+							messaging.toasts.push(ui::design::Level::Error, detail);
+						}
+					}
+				}
+			}
 		}
 		None
 	}
@@ -1294,13 +1145,13 @@ impl Controller {
 		&mut self,
 		params: CreateThreadParams,
 		reply: oneshot::Sender<CreateThreadDispatch>,
-		now: Instant,
 		ctx: &egui::Context,
 		state: &State,
 		messaging: &mut ui::MessagingUi,
 		api: Option<Arc<DiscordApi>>,
-		tray_window: &mut tray_window::State,
+		tray_window: &tray_window::State,
 		allowed: &BTreeSet<Id>,
+		alerts: &mut Vec<DraftAlert>,
 	) {
 		if state.auth != AuthState::Authenticated {
 			let _ = reply.send(CreateThreadDispatch::Immediate(Response::err(
@@ -1378,53 +1229,156 @@ impl Controller {
 			});
 			return;
 		}
-		if self.pending_confirm.is_some() {
-			let _ = reply.send(CreateThreadDispatch::Immediate(Response::err(
-				ErrorCode::Busy,
-				"Another local action is awaiting confirmation",
-			)));
-			return;
-		}
-		let destination_label = state.channel(channel_id).map_or_else(
-			|| channel_id.to_string(),
-			|c| ui::agent_control::channel_label(state, c),
-		);
-		let prompt_id = self.next_prompt_id;
-		self.next_prompt_id = self.next_prompt_id.wrapping_add(1).max(1);
-		let timeout = Duration::from_millis(params.timeout_ms.unwrap_or(DEFAULT_SEND_TIMEOUT_MS));
-		messaging.agent_confirm_prompt = Some(ui::agent_control::AgentConfirmPrompt {
-			id: prompt_id,
-			generation: state.generation,
-			account: account_id,
-			channel: channel_id,
-			destination_label,
-			can_execute: true,
-			kind: ui::agent_control::AgentConfirmKind::CreateThread {
-				name: params.name.clone(),
+		if self.stage_draft(
+			ctx,
+			state,
+			messaging,
+			tray_window,
+			account_id,
+			channel_id,
+			ui::agent_control::AgentDraftKind::CreateThread {
+				guild,
+				name: params.name,
 				starter_message: message,
 				private: params.private,
 			},
-		});
-		messaging.agent_confirm_decision = None;
-		self.pending_confirm = Some(PendingConfirm {
-			id: prompt_id,
-			generation: state.generation,
-			account_id,
-			channel: channel_id,
-			deadline: now + timeout,
-			action: PendingConfirmAction::CreateThread {
-				guild,
-				name: params.name,
-				message,
-				private: params.private,
-				api,
-				reply,
-			},
-		});
-		if tray_window.hidden {
-			tray_window.restore(ctx);
+			alerts,
+		) {
+			let _ = reply.send(CreateThreadDispatch::Immediate(Response::ok(
+				ResponseData::CreateThread(CreateThreadResult {
+					account_id: account_id.to_string(),
+					channel_id: channel_id.to_string(),
+					status: CreateThreadStatus::Staged,
+					thread_id: None,
+					thread_name: None,
+					private: params.private,
+					allowed: false,
+					detail: Some("Staged as draft in Serein".into()),
+					retry_safe: false,
+				}),
+			)));
+		} else {
+			let _ = reply.send(CreateThreadDispatch::Immediate(Response::err(
+				ErrorCode::Busy,
+				"Too many staged agent drafts awaiting review",
+			)));
 		}
-		ctx.request_repaint();
+	}
+}
+
+fn is_channel_visible(
+	ctx: &egui::Context,
+	state: &State,
+	messaging: &ui::MessagingUi,
+	tray_window: &tray_window::State,
+	channel_id: Id,
+) -> bool {
+	let focused = ctx.input(|i| {
+		i.focused && i.viewport().visible() != Some(false) && i.viewport().minimized != Some(true)
+	});
+	focused
+		&& !tray_window.hidden
+		&& !messaging.settings_open()
+		&& (state.selected == Some(channel_id)
+			|| state
+				.thread_pane()
+				.is_some_and(|pane| pane.thread == channel_id))
+}
+
+fn sanitize_alert_line(input: &str, max_bytes: usize) -> String {
+	if max_bytes == 0 {
+		return String::new();
+	}
+	let mut out = String::new();
+	let mut pending_space = false;
+	let mut truncated = false;
+	let ellipsis = '…';
+	let ellipsis_len = ellipsis.len_utf8();
+	for ch in input.chars() {
+		if ch.is_control() || ch.is_whitespace() {
+			if !out.is_empty() {
+				pending_space = true;
+			}
+			continue;
+		}
+		let extra = usize::from(pending_space) + ch.len_utf8();
+		if out.len() + extra > max_bytes {
+			truncated = true;
+			break;
+		}
+		if pending_space {
+			out.push(' ');
+			pending_space = false;
+		}
+		out.push(ch);
+	}
+	if truncated && max_bytes >= ellipsis_len {
+		while out.len() + ellipsis_len > max_bytes {
+			out.pop();
+		}
+		out.push(ellipsis);
+	}
+	out
+}
+
+fn build_staged_alert(draft: &ui::agent_control::AgentStagedDraft) -> DraftAlert {
+	let (title_key, raw_body) = match &draft.kind {
+		ui::agent_control::AgentDraftKind::Send {
+			text, mass_mention, ..
+		} => {
+			let body = if *mass_mention {
+				format!("[@everyone/@here] {text}")
+			} else {
+				text.clone()
+			};
+			("agent-control-notify-send-title", body)
+		}
+		ui::agent_control::AgentDraftKind::Forward {
+			source_label,
+			message_id,
+			preview,
+			..
+		} => {
+			let body = if let Some(preview_text) = preview {
+				ui::i18n::translate_args(
+					"agent-control-notify-forward-preview",
+					&[("source", source_label), ("preview", preview_text)],
+				)
+			} else {
+				ui::i18n::translate_args(
+					"agent-control-notify-forward-body",
+					&[("id", &message_id.to_string()), ("source", source_label)],
+				)
+			};
+			("agent-control-notify-forward-title", body)
+		}
+		ui::agent_control::AgentDraftKind::CreateThread { name, private, .. } => {
+			let key = if *private {
+				"agent-control-notify-thread-private"
+			} else {
+				"agent-control-notify-thread-public"
+			};
+			(
+				"agent-control-notify-thread-title",
+				ui::i18n::translate_args(key, &[("name", name)]),
+			)
+		}
+	};
+	let title = sanitize_alert_line(
+		&ui::i18n::translate_args(title_key, &[("channel", &draft.destination_label)]),
+		ALERT_TITLE_BYTES,
+	);
+	let mut body = sanitize_alert_line(&raw_body, ALERT_BODY_BYTES);
+	if body.is_empty() {
+		body = sanitize_alert_line(
+			&ui::i18n::translate("agent-control-notify-empty-body"),
+			ALERT_BODY_BYTES,
+		);
+	}
+	DraftAlert {
+		channel: draft.channel,
+		title,
+		body,
 	}
 }
 
@@ -2665,7 +2619,7 @@ mod tests {
 	}
 
 	#[test]
-	fn direct_send_skips_modal_except_mass_mentions() {
+	fn direct_send_skips_staging_except_mass_mentions() {
 		let mut state = test_support::demo_state();
 		state.auth = AuthState::Authenticated;
 		state.demo = true;
@@ -2678,10 +2632,12 @@ mod tests {
 
 		let ctx = egui::Context::default();
 		let mut messaging = ui::MessagingUi::default();
-		let mut tray = tray_window::State::default();
+		let tray = tray_window::State::default();
 		let mut controller = Controller::new(Err(std::io::Error::other("unused")));
+		controller.enabled = true;
 		controller.auto_send = true;
 		let mut allowed = BTreeSet::from([channel_id]);
+		let mut alerts = Vec::new();
 
 		let (tx1, _rx1) = oneshot::channel();
 		let cmd = controller.handle_ui_request(
@@ -2690,7 +2646,7 @@ mod tests {
 					channel: channel_id.to_string(),
 					text: "hello <@42> **markdown**".into(),
 					reply_to: None,
-					timeout_ms: Some(DEFAULT_SEND_TIMEOUT_MS),
+					timeout_ms: Some(agent_ipc::DEFAULT_SEND_TIMEOUT_MS),
 				},
 				reply: tx1,
 			},
@@ -2699,23 +2655,24 @@ mod tests {
 			&mut state,
 			&mut messaging,
 			None,
-			&mut tray,
+			&tray,
 			&mut allowed,
+			&mut alerts,
 		);
 		assert!(matches!(cmd, Some(Command::Send { channel, .. }) if channel == channel_id));
-		assert!(messaging.agent_confirm_prompt.is_none());
-		assert!(controller.pending_confirm.is_none());
+		assert!(messaging.agent_staged_drafts.is_empty());
+		assert!(alerts.is_empty());
 		assert_eq!(controller.in_flight_sends.len(), 1);
 
 		for mass in ["ping @everyone", "heads up @here"] {
-			let (tx, _rx) = oneshot::channel();
+			let (tx, mut rx) = oneshot::channel();
 			let cmd = controller.handle_ui_request(
 				UiRequest::Send {
 					params: SendParams {
 						channel: channel_id.to_string(),
 						text: mass.into(),
 						reply_to: None,
-						timeout_ms: Some(DEFAULT_SEND_TIMEOUT_MS),
+						timeout_ms: Some(agent_ipc::DEFAULT_SEND_TIMEOUT_MS),
 					},
 					reply: tx,
 				},
@@ -2724,19 +2681,24 @@ mod tests {
 				&mut state,
 				&mut messaging,
 				None,
-				&mut tray,
+				&tray,
 				&mut allowed,
+				&mut alerts,
 			);
 			assert!(cmd.is_none());
+			let ResponseData::Send(res) = rx.try_recv().unwrap().result.unwrap() else {
+				panic!("expected send result");
+			};
+			assert_eq!(res.status, SendStatus::Staged);
+			assert!(!res.retry_safe);
 			assert!(matches!(
-				messaging.agent_confirm_prompt.as_ref().map(|p| &p.kind),
-				Some(ui::agent_control::AgentConfirmKind::Send {
+				messaging.agent_staged_drafts.last().map(|d| &d.kind),
+				Some(ui::agent_control::AgentDraftKind::Send {
 					mass_mention: true,
 					..
 				})
 			));
-			controller.pending_confirm = None;
-			messaging.agent_confirm_prompt = None;
+			messaging.agent_staged_drafts.clear();
 		}
 	}
 
@@ -2760,52 +2722,61 @@ mod tests {
 
 		let ctx = egui::Context::default();
 		let mut messaging = ui::MessagingUi::default();
-		let mut tray = tray_window::State::default();
+		let tray = tray_window::State::default();
 		let mut controller = Controller::new(Err(std::io::Error::other("unused")));
+		controller.enabled = true;
 		let mut allowed = BTreeSet::from([parent_id]);
+		let mut alerts = Vec::new();
 		let params = CreateThreadParams {
 			channel: parent_id.to_string(),
 			name: "Agent discussion".into(),
 			message: None,
 			private: false,
-			timeout_ms: Some(DEFAULT_SEND_TIMEOUT_MS),
+			timeout_ms: Some(agent_ipc::DEFAULT_SEND_TIMEOUT_MS),
 		};
 
-		// auto_send = false opens the in-app confirmation modal.
-		let (tx1, _rx1) = oneshot::channel();
+		// auto_send = false stages the thread draft and returns immediately.
+		let (tx1, mut rx1) = oneshot::channel();
 		controller.handle_create_thread_request(
 			params.clone(),
 			tx1,
-			Instant::now(),
 			&ctx,
 			&state,
 			&mut messaging,
 			Some(api.clone()),
-			&mut tray,
+			&tray,
 			&allowed,
+			&mut alerts,
 		);
+		let CreateThreadDispatch::Immediate(resp1) = rx1.try_recv().unwrap() else {
+			panic!("expected immediate staged response");
+		};
+		let ResponseData::CreateThread(staged) = resp1.result.unwrap() else {
+			panic!("expected create thread result");
+		};
+		assert_eq!(staged.status, CreateThreadStatus::Staged);
+		assert!(!staged.retry_safe);
 		assert!(matches!(
-			messaging.agent_confirm_prompt.as_ref().map(|p| &p.kind),
-			Some(ui::agent_control::AgentConfirmKind::CreateThread { private: false, .. })
+			messaging.agent_staged_drafts.first().map(|d| &d.kind),
+			Some(ui::agent_control::AgentDraftKind::CreateThread { private: false, .. })
 		));
-		controller.pending_confirm = None;
-		messaging.agent_confirm_prompt = None;
+		messaging.agent_staged_drafts.clear();
 
-		// auto_send = true skips the confirmation modal and executes immediately.
+		// auto_send = true skips staging and executes immediately.
 		controller.auto_send = true;
 		let (tx2, mut rx2) = oneshot::channel();
 		controller.handle_create_thread_request(
 			params,
 			tx2,
-			Instant::now(),
 			&ctx,
 			&state,
 			&mut messaging,
 			Some(api),
-			&mut tray,
+			&tray,
 			&allowed,
+			&mut alerts,
 		);
-		assert!(messaging.agent_confirm_prompt.is_none());
+		assert!(messaging.agent_staged_drafts.is_empty());
 		assert!(matches!(
 			rx2.try_recv().unwrap(),
 			CreateThreadDispatch::Execute { channel, .. } if channel == parent_id
@@ -2831,8 +2802,9 @@ mod tests {
 			&mut state,
 			&mut messaging,
 			None,
-			&mut tray,
+			&tray,
 			&mut allowed,
+			&mut alerts,
 		);
 		assert!(reg_rx.try_recv().unwrap());
 		assert!(state.channel(Id(900_001)).is_some());
@@ -2864,8 +2836,9 @@ mod tests {
 			&mut state,
 			&mut messaging,
 			None,
-			&mut tray,
+			&tray,
 			&mut allowed,
+			&mut alerts,
 		);
 		assert!(!reg_rx2.try_recv().unwrap());
 		assert!(state.channel(Id(900_002)).is_some());
@@ -2873,7 +2846,10 @@ mod tests {
 	}
 
 	#[test]
-	fn forward_enforces_both_allowlists_confirmation_and_completion() {
+	fn forward_enforces_both_allowlists_staging_and_completion() {
+		let rt = tokio::runtime::Builder::new_current_thread()
+			.build()
+			.unwrap();
 		let mut state = test_support::demo_state();
 		state.auth = AuthState::Authenticated;
 		state.demo = true;
@@ -2890,16 +2866,17 @@ mod tests {
 		let source_message = Id(555);
 		let ctx = egui::Context::default();
 		let mut messaging = ui::MessagingUi::default();
-		let mut tray = tray_window::State::default();
+		let tray = tray_window::State::default();
 		let mut controller = Controller::new(Err(std::io::Error::other("unused")));
 		controller.enabled = true;
+		let mut alerts = Vec::new();
 
 		let make_req = |reply| UiRequest::Forward {
 			params: ForwardParams {
 				from_channel: from_channel.to_string(),
 				message_id: source_message.to_string(),
 				to_channel: to_channel.to_string(),
-				timeout_ms: Some(DEFAULT_SEND_TIMEOUT_MS),
+				timeout_ms: Some(agent_ipc::DEFAULT_SEND_TIMEOUT_MS),
 			},
 			reply,
 		};
@@ -2915,8 +2892,9 @@ mod tests {
 				&mut state,
 				&mut messaging,
 				None,
-				&mut tray,
+				&tray,
 				&mut allowed,
+				&mut alerts,
 			);
 			assert!(cmd.is_none());
 			assert_eq!(
@@ -2925,7 +2903,7 @@ mod tests {
 			);
 		}
 
-		// Both allowed with auto_send = false opens Forward modal; revoking source rejects with NotAllowed.
+		// Both allowed with auto_send = false stages Forward immediately; revoking source prunes it.
 		let both = BTreeSet::from([from_channel, to_channel]);
 		let (tx1, mut rx1) = oneshot::channel();
 		let cmd = controller.handle_ui_request(
@@ -2935,33 +2913,37 @@ mod tests {
 			&mut state,
 			&mut messaging,
 			None,
-			&mut tray,
+			&tray,
 			&mut both.clone(),
+			&mut alerts,
 		);
 		assert!(cmd.is_none());
+		let ResponseData::Forward(staged) = rx1.try_recv().unwrap().result.unwrap() else {
+			panic!("expected forward result");
+		};
+		assert_eq!(staged.status, SendStatus::Staged);
+		assert!(!staged.retry_safe);
 		assert!(matches!(
-			messaging.agent_confirm_prompt.as_ref().map(|p| &p.kind),
-			Some(ui::agent_control::AgentConfirmKind::Forward {
+			messaging.agent_staged_drafts.first().map(|d| &d.kind),
+			Some(ui::agent_control::AgentDraftKind::Forward {
 				source_channel,
 				message_id,
 				..
 			}) if *source_channel == from_channel && *message_id == source_message
 		));
 		let only_dest = BTreeSet::from([to_channel]);
-		controller.step_pending_confirm(
-			Instant::now(),
+		controller.step_staged_drafts(
+			rt.handle(),
 			&ctx,
 			&mut state,
 			&mut messaging,
+			None,
 			&only_dest,
 		);
-		assert_eq!(
-			rx1.try_recv().unwrap().error.unwrap().code,
-			ErrorCode::NotAllowed
-		);
+		assert!(messaging.agent_staged_drafts.is_empty());
 
-		// Cancel decision produces RejectedByUser on ForwardResult.
-		let (tx2, mut rx2) = oneshot::channel();
+		// Dismiss removes a staged forward draft cleanly.
+		let (tx2, _rx2) = oneshot::channel();
 		controller.handle_ui_request(
 			make_req(tx2),
 			Instant::now(),
@@ -2969,18 +2951,14 @@ mod tests {
 			&mut state,
 			&mut messaging,
 			None,
-			&mut tray,
+			&tray,
 			&mut both.clone(),
+			&mut alerts,
 		);
-		let prompt_id = messaging.agent_confirm_prompt.as_ref().unwrap().id;
-		messaging.agent_confirm_decision =
-			Some(ui::agent_control::AgentConfirmDecision::Cancel(prompt_id));
-		controller.step_pending_confirm(Instant::now(), &ctx, &mut state, &mut messaging, &both);
-		let ResponseData::Forward(cancelled) = rx2.try_recv().unwrap().result.unwrap() else {
-			panic!("expected forward result");
-		};
-		assert_eq!(cancelled.status, SendStatus::RejectedByUser);
-		assert!(cancelled.retry_safe);
+		let draft_id = messaging.agent_staged_drafts[0].id;
+		messaging.agent_draft_action = Some(ui::agent_control::AgentDraftAction::Dismiss(draft_id));
+		controller.step_staged_drafts(rt.handle(), &ctx, &mut state, &mut messaging, None, &both);
+		assert!(messaging.agent_staged_drafts.is_empty());
 
 		// auto_send = true emits Command::Forward directly and resolves ForwardResult on completion.
 		controller.auto_send = true;
@@ -2992,8 +2970,9 @@ mod tests {
 			&mut state,
 			&mut messaging,
 			None,
-			&mut tray,
+			&tray,
 			&mut both.clone(),
+			&mut alerts,
 		);
 		let Some(Command::Forward {
 			source,
@@ -3009,7 +2988,7 @@ mod tests {
 			(source, message, channel),
 			(from_channel, source_message, to_channel)
 		);
-		assert!(messaging.agent_confirm_prompt.is_none());
+		assert!(messaging.agent_staged_drafts.is_empty());
 		controller.observe_event(
 			&state,
 			&Event::SendResult {
@@ -3031,5 +3010,218 @@ mod tests {
 		assert_eq!(sent.to_channel_id, to_channel.to_string());
 		assert_eq!(sent.message_id.as_deref(), Some("888"));
 		assert!(!sent.retry_safe);
+	}
+
+	#[test]
+	fn staged_drafts_preserve_user_draft_enforce_bounds_prune_and_sanitize_alerts() {
+		let rt = tokio::runtime::Builder::new_current_thread()
+			.build()
+			.unwrap();
+		let mut state = test_support::demo_state();
+		state.auth = AuthState::Authenticated;
+		state.demo = true;
+		let channel_id = state
+			.channels
+			.iter()
+			.find(|c| c.supports_text() && state.can_send_to(c.id))
+			.unwrap()
+			.id;
+		state.selected = Some(channel_id);
+		state.drafts.insert(channel_id, "My personal draft".into());
+		state.reply = Some(Reply::to(Id(42)));
+
+		let ctx = egui::Context::default();
+		let mut messaging = ui::MessagingUi::default();
+		let tray = tray_window::State::default();
+		let mut controller = Controller::new(Err(std::io::Error::other("unused")));
+		controller.enabled = true;
+		let mut allowed = BTreeSet::from([channel_id]);
+		let mut alerts = Vec::new();
+
+		// Unfocused window generates a bounded OS draft alert and leaves user draft/reply intact.
+		let (tx1, mut rx1) = oneshot::channel();
+		controller.handle_ui_request(
+			UiRequest::Send {
+				params: SendParams {
+					channel: channel_id.to_string(),
+					text: "Initial agent text".into(),
+					reply_to: Some("77".into()),
+					timeout_ms: None,
+				},
+				reply: tx1,
+			},
+			Instant::now(),
+			&ctx,
+			&mut state,
+			&mut messaging,
+			None,
+			&tray,
+			&mut allowed,
+			&mut alerts,
+		);
+		let ResponseData::Send(staged) = rx1.try_recv().unwrap().result.unwrap() else {
+			panic!("expected send result");
+		};
+		assert_eq!(staged.status, SendStatus::Staged);
+		assert!(!staged.retry_safe);
+		assert_eq!(alerts.len(), 1);
+		assert_eq!(
+			state.drafts.get(&channel_id).map(String::as_str),
+			Some("My personal draft")
+		);
+		assert_eq!(state.reply.map(Reply::target), Some(Id(42)));
+
+		// Edit staged draft in place and send; user's personal draft and reply remain untouched.
+		let draft_id = messaging.agent_staged_drafts[0].id;
+		if let ui::agent_control::AgentDraftKind::Send { text, .. } =
+			&mut messaging.agent_staged_drafts[0].kind
+		{
+			*text = "Edited by owner".into();
+		}
+		messaging.agent_draft_action = Some(ui::agent_control::AgentDraftAction::Send(draft_id));
+		let cmd = controller.step_staged_drafts(
+			rt.handle(),
+			&ctx,
+			&mut state,
+			&mut messaging,
+			None,
+			&allowed,
+		);
+		assert!(matches!(
+			cmd,
+			Some(Command::Send {
+				channel,
+				content,
+				reply: Some(reply),
+				..
+			}) if channel == channel_id && content == "Edited by owner" && reply.target() == Id(77)
+		));
+		assert!(messaging.agent_staged_drafts.is_empty());
+		assert_eq!(
+			state.drafts.get(&channel_id).map(String::as_str),
+			Some("My personal draft")
+		);
+		assert_eq!(state.reply.map(Reply::target), Some(Id(42)));
+
+		// Alert is suppressed when destination channel is visibly focused on screen.
+		alerts.clear();
+		let mut focused_input = egui::RawInput {
+			focused: true,
+			..Default::default()
+		};
+		let mut output = ctx.run_ui(focused_input.take(), |_| {});
+		output.textures_delta.clear();
+		let (tx_vis, _rx_vis) = oneshot::channel();
+		controller.handle_ui_request(
+			UiRequest::Send {
+				params: SendParams {
+					channel: channel_id.to_string(),
+					text: "Visible channel draft".into(),
+					reply_to: None,
+					timeout_ms: None,
+				},
+				reply: tx_vis,
+			},
+			Instant::now(),
+			&ctx,
+			&mut state,
+			&mut messaging,
+			None,
+			&tray,
+			&mut allowed,
+			&mut alerts,
+		);
+		assert!(alerts.is_empty());
+
+		// Enforce MAX_STAGED_DRAFTS bound with ErrorCode::Busy.
+		for idx in 1..ui::agent_control::MAX_STAGED_DRAFTS {
+			let (tx, _rx) = oneshot::channel();
+			controller.handle_ui_request(
+				UiRequest::Send {
+					params: SendParams {
+						channel: channel_id.to_string(),
+						text: format!("Draft {idx}"),
+						reply_to: None,
+						timeout_ms: None,
+					},
+					reply: tx,
+				},
+				Instant::now(),
+				&ctx,
+				&mut state,
+				&mut messaging,
+				None,
+				&tray,
+				&mut allowed,
+				&mut alerts,
+			);
+		}
+		assert_eq!(
+			messaging.agent_staged_drafts.len(),
+			ui::agent_control::MAX_STAGED_DRAFTS
+		);
+		let (tx_full, mut rx_full) = oneshot::channel();
+		controller.handle_ui_request(
+			UiRequest::Send {
+				params: SendParams {
+					channel: channel_id.to_string(),
+					text: "Overflow draft".into(),
+					reply_to: None,
+					timeout_ms: None,
+				},
+				reply: tx_full,
+			},
+			Instant::now(),
+			&ctx,
+			&mut state,
+			&mut messaging,
+			None,
+			&tray,
+			&mut allowed,
+			&mut alerts,
+		);
+		assert_eq!(
+			rx_full.try_recv().unwrap().error.unwrap().code,
+			ErrorCode::Busy
+		);
+
+		// Pruning on generation change and connection stop.
+		state.generation += 1;
+		controller.step_staged_drafts(
+			rt.handle(),
+			&ctx,
+			&mut state,
+			&mut messaging,
+			None,
+			&allowed,
+		);
+		assert!(messaging.agent_staged_drafts.is_empty());
+
+		// Multibyte + newline + control-char alert stays strictly within platform byte limits.
+		let oversized = ui::agent_control::AgentStagedDraft {
+			id: 99,
+			generation: state.generation,
+			account: state.user.as_ref().unwrap().id,
+			channel: channel_id,
+			destination_label: "频道\n\t".repeat(40),
+			can_execute: true,
+			kind: ui::agent_control::AgentDraftKind::Send {
+				text: "Tiếng Việt\n\r\x07\t".repeat(60),
+				reply_to: None,
+				mass_mention: true,
+			},
+		};
+		let alert = build_staged_alert(&oversized);
+		assert!(alert.title.len() <= ALERT_TITLE_BYTES);
+		assert!(alert.body.len() <= ALERT_BODY_BYTES);
+		assert!(!alert.title.chars().any(char::is_control));
+		assert!(!alert.body.chars().any(char::is_control));
+		assert!(alert.body.starts_with("[@everyone/@here] "));
+		assert!(alert.body.ends_with('…'));
+
+		// Disabled controller clears remaining drafts.
+		messaging.agent_staged_drafts.push(oversized);
+		controller.on_connection_stopped(&mut messaging);
+		assert!(messaging.agent_staged_drafts.is_empty());
 	}
 }

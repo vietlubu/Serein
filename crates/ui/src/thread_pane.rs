@@ -245,6 +245,23 @@ impl ThreadPaneUi {
 				bottom: 8,
 			}))
 			.show(ui, |ui| {
+				if let Some(action) = crate::agent_control::show_channel_drafts(
+					ui,
+					state,
+					thread,
+					&mut host.agent_staged_drafts,
+				) {
+					match action {
+						crate::agent_control::AgentDraftAction::JumpToMessage(target) => {
+							self.jump = Some(target);
+						}
+						crate::agent_control::AgentDraftAction::OpenChannel(target) => {
+							host.close_settings();
+							commands.extend(state.select(target));
+						}
+						other => host.agent_draft_action = Some(other),
+					}
+				}
 				let result = self.composer(ui, state, commands, host, &channel, input_id, &files);
 				submit = result.0;
 				cancel = result.1;

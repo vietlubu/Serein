@@ -553,6 +553,8 @@ pub struct StatusResult {
 	pub allowed_channel_count: usize,
 	pub socket: String,
 	pub pending_send_confirmation: bool,
+	#[serde(default)]
+	pub staged_draft_count: usize,
 	pub auto_send: bool,
 }
 
@@ -709,6 +711,7 @@ pub struct WaitResult {
 #[serde(rename_all = "snake_case")]
 pub enum SendStatus {
 	Sent,
+	Staged,
 	RejectedByUser,
 	ConfirmationTimedOut,
 	Throttled,
@@ -733,6 +736,7 @@ pub struct SendResult {
 #[serde(rename_all = "snake_case")]
 pub enum CreateThreadStatus {
 	Created,
+	Staged,
 	RejectedByUser,
 	ConfirmationTimedOut,
 	Throttled,
@@ -1103,5 +1107,18 @@ mod tests {
 		client.write_all(&big).await.unwrap();
 		let err = read_frame(&mut server, 64).await.unwrap_err();
 		assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+
+		let send_staged = serde_json::to_string(&SendStatus::Staged).unwrap();
+		assert_eq!(send_staged, "\"staged\"");
+		assert_eq!(
+			serde_json::from_str::<SendStatus>(&send_staged).unwrap(),
+			SendStatus::Staged
+		);
+		let thread_staged = serde_json::to_string(&CreateThreadStatus::Staged).unwrap();
+		assert_eq!(thread_staged, "\"staged\"");
+		assert_eq!(
+			serde_json::from_str::<CreateThreadStatus>(&thread_staged).unwrap(),
+			CreateThreadStatus::Staged
+		);
 	}
 }

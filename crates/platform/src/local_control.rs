@@ -70,6 +70,7 @@ mod native {
 					allowed_channel_count: 0,
 					socket: "pipe".into(),
 					pending_send_confirmation: false,
+					staged_draft_count: 0,
 					auto_send: false,
 				}));
 				agent_ipc::write_frame(&mut stream, &resp, agent_ipc::MAX_RESPONSE_BYTES)
@@ -260,6 +261,7 @@ mod native {
 					allowed_channel_count: 1,
 					socket: endpoint_clone.display(),
 					pending_send_confirmation: false,
+					staged_draft_count: 0,
 					auto_send: false,
 				}));
 				agent_ipc::write_frame(&mut stream, &resp, agent_ipc::MAX_RESPONSE_BYTES)
