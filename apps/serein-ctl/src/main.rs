@@ -2,13 +2,20 @@
 
 use agent_ipc::{
 	ChannelFilter, ChannelsParams, CreateThreadParams, CreateThreadStatus, DEFAULT_SEND_TIMEOUT_MS,
-	DEFAULT_WAIT_TIMEOUT_MS, Endpoint, ErrorCode, ForwardParams, InboxParams, MAX_CHANNELS_LIMIT,
-	MAX_INBOX_LIMIT, MAX_MESSAGES_LIMIT, MAX_SEND_TEXT_BYTES, MAX_SEND_TIMEOUT_MS,
-	MAX_WAIT_CHANNELS, MAX_WAIT_TIMEOUT_MS, MIN_SEND_TIMEOUT_MS, MIN_WAIT_TIMEOUT_MS,
-	MessagesParams, Method, Request, Response, ResponseData, SendParams, SendStatus, WaitParams,
-	parse_snowflake,
+	DEFAULT_WAIT_TIMEOUT_MS, DownloadAttachmentParams, Endpoint, ErrorCode, ForwardParams,
+	InboxParams, MAX_AGENT_ATTACHMENT_BYTES, MAX_CHANNELS_LIMIT, MAX_INBOX_LIMIT,
+	MAX_MESSAGES_LIMIT, MAX_SEND_TEXT_BYTES, MAX_SEND_TIMEOUT_MS, MAX_WAIT_CHANNELS,
+	MAX_WAIT_TIMEOUT_MS, MIN_SEND_TIMEOUT_MS, MIN_WAIT_TIMEOUT_MS, MessagesParams, Method, Request,
+	Response, ResponseData, SendParams, SendStatus, WaitParams, parse_snowflake,
 };
-use std::{ffi::OsString, io::Read, process::ExitCode, time::Duration};
+use std::{
+	ffi::OsString,
+	fs,
+	io::{self, Read, Write},
+	path::{Path, PathBuf},
+	process::ExitCode,
+	time::{Duration, SystemTime, UNIX_EPOCH},
+};
 
 const EXIT_OK: u8 = 0;
 const EXIT_OTHER: u8 = 1;
@@ -32,6 +39,7 @@ COMMANDS:
     send <channel_id> (--text <text> | --stdin) [--reply-to <id>] [--timeout <secs>]
     forward <from_channel_id> <message_id> --to <channel_id> [--timeout <secs>]
     thread create <channel_id> --name <name> [--message <id>] [--private] [--timeout <secs>]
+    attachment download <channel_id> <message_id> <attachment_id> --out <path> [--overwrite] [--max-bytes <bytes>]
 
 OPTIONS:
     --socket <path>   Override SEREIN_SOCKET endpoint path
@@ -54,6 +62,14 @@ enum Parsed {
 	Run {
 		socket: Option<OsString>,
 		request: Request,
+		client_timeout: Duration,
+	},
+	RunDownload {
+		socket: Option<OsString>,
+		request: Request,
+		out_path: PathBuf,
+		overwrite: bool,
+		max_bytes: u64,
 		client_timeout: Duration,
 	},
 }
@@ -451,6 +467,94 @@ fn parse_args(args: Vec<String>) -> Result<Parsed, String> {
 				client_timeout,
 			)
 		}
+		"attachment" => {
+			let Some(subcommand) = iter.next() else {
+				return Err("Missing subcommand for attachment (expected download)".to_owned());
+			};
+			if subcommand == "-h" || subcommand == "--help" {
+				return Ok(Parsed::Help);
+			}
+			if subcommand != "download" {
+				return Err(format!(
+					"Unknown attachment subcommand: {subcommand} (expected download)"
+				));
+			}
+			let channel = iter
+				.next()
+				.ok_or_else(|| "Missing <channel_id> for attachment download".to_owned())?;
+			if channel == "-h" || channel == "--help" {
+				return Ok(Parsed::Help);
+			}
+			if parse_snowflake(&channel).is_none() {
+				return Err("Invalid <channel_id> snowflake".to_owned());
+			}
+			let message_id = iter
+				.next()
+				.ok_or_else(|| "Missing <message_id> for attachment download".to_owned())?;
+			if message_id == "-h" || message_id == "--help" {
+				return Ok(Parsed::Help);
+			}
+			if parse_snowflake(&message_id).is_none() {
+				return Err("Invalid <message_id> snowflake".to_owned());
+			}
+			let attachment_id = iter
+				.next()
+				.ok_or_else(|| "Missing <attachment_id> for attachment download".to_owned())?;
+			if attachment_id == "-h" || attachment_id == "--help" {
+				return Ok(Parsed::Help);
+			}
+			if parse_snowflake(&attachment_id).is_none() {
+				return Err("Invalid <attachment_id> snowflake".to_owned());
+			}
+			let mut out_path: Option<PathBuf> = None;
+			let mut overwrite = false;
+			let mut max_bytes = MAX_AGENT_ATTACHMENT_BYTES;
+			while let Some(flag) = iter.next() {
+				match flag.as_str() {
+					"--out" => {
+						let raw = iter
+							.next()
+							.ok_or_else(|| "Missing value for --out".to_owned())?;
+						if raw.is_empty() {
+							return Err("--out must not be empty".to_owned());
+						}
+						out_path = Some(PathBuf::from(raw));
+					}
+					"--overwrite" => overwrite = true,
+					"--max-bytes" => {
+						max_bytes = parse_u64_flag(
+							"--max-bytes",
+							iter.next(),
+							1,
+							MAX_AGENT_ATTACHMENT_BYTES,
+						)?;
+					}
+					"-h" | "--help" => return Ok(Parsed::Help),
+					other => {
+						return Err(format!("Unknown argument for attachment download: {other}"));
+					}
+				}
+			}
+			let out_path = out_path
+				.ok_or_else(|| "Missing --out <path> for attachment download".to_owned())?;
+			let request = Request::new(Method::DownloadAttachment(DownloadAttachmentParams {
+				channel,
+				message_id,
+				attachment_id,
+				max_bytes: Some(max_bytes),
+			}));
+			if let Err((_, message)) = request.validate() {
+				return Err(message.to_owned());
+			}
+			return Ok(Parsed::RunDownload {
+				socket,
+				request,
+				out_path,
+				overwrite,
+				max_bytes,
+				client_timeout: Duration::from_secs(180),
+			});
+		}
 		other => return Err(format!("Unknown command: {other} (try --help)")),
 	};
 
@@ -548,6 +652,179 @@ fn resolve_cli_endpoint(socket: Option<OsString>) -> Result<Endpoint, std::io::E
 	agent_ipc::resolve_endpoint(configured, cfg!(feature = "development-data"))
 }
 
+fn validate_destination(path: &Path, overwrite: bool) -> Result<(), String> {
+	if path.file_name().is_none() {
+		return Err("--out must specify a file path".to_owned());
+	}
+	let parent = match path.parent() {
+		Some(parent) if !parent.as_os_str().is_empty() => parent,
+		_ => Path::new("."),
+	};
+	let parent_meta =
+		fs::metadata(parent).map_err(|error| format!("Cannot access output directory: {error}"))?;
+	if !parent_meta.is_dir() {
+		return Err("Output parent path is not a directory".to_owned());
+	}
+	match fs::symlink_metadata(path) {
+		Ok(meta) if meta.file_type().is_symlink() => {
+			Err("Refusing to write to a symlink".to_owned())
+		}
+		Ok(meta) if !meta.is_file() => {
+			Err("Destination exists and is not a regular file".to_owned())
+		}
+		Ok(_) if !overwrite => {
+			Err("Destination already exists (pass --overwrite to replace)".to_owned())
+		}
+		Ok(_) => Ok(()),
+		Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+		Err(error) => Err(format!("Cannot access destination: {error}")),
+	}
+}
+
+struct PartialFile {
+	parent: PathBuf,
+	path: Option<PathBuf>,
+	file: Option<fs::File>,
+}
+
+impl PartialFile {
+	fn new(out_path: &Path) -> Self {
+		let parent = match out_path.parent() {
+			Some(parent) if !parent.as_os_str().is_empty() => parent.to_path_buf(),
+			_ => PathBuf::from("."),
+		};
+		Self {
+			parent,
+			path: None,
+			file: None,
+		}
+	}
+
+	fn ensure_created(&mut self) -> io::Result<&mut fs::File> {
+		if let Some(ref mut file) = self.file {
+			return Ok(file);
+		}
+		let pid = std::process::id();
+		let nanos = SystemTime::now()
+			.duration_since(UNIX_EPOCH)
+			.unwrap_or_default()
+			.as_nanos();
+		let mut last_err = None;
+		for attempt in 0..16u32 {
+			let candidate = self
+				.parent
+				.join(format!(".serein-ctl-{pid}-{nanos}-{attempt}.partial"));
+			let mut options = fs::OpenOptions::new();
+			options.write(true).create_new(true);
+			#[cfg(unix)]
+			{
+				use std::os::unix::fs::OpenOptionsExt;
+				options.mode(0o600);
+			}
+			match options.open(&candidate) {
+				Ok(file) => {
+					self.path = Some(candidate);
+					self.file = Some(file);
+					return Ok(self.file.as_mut().expect("just inserted"));
+				}
+				Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+					last_err = Some(error);
+				}
+				Err(error) => return Err(error),
+			}
+		}
+		Err(last_err
+			.unwrap_or_else(|| io::Error::new(io::ErrorKind::AlreadyExists, "temp file collision")))
+	}
+
+	fn write_chunk(&mut self, chunk: &[u8]) -> io::Result<()> {
+		let file = self.ensure_created()?;
+		file.write_all(chunk)
+	}
+
+	fn commit(mut self, out_path: &Path, overwrite: bool) -> Result<(), String> {
+		let Some(file) = self.file.take() else {
+			return Err("No attachment bytes received".to_owned());
+		};
+		let Some(partial_path) = self.path.clone() else {
+			return Err("Temporary download file missing".to_owned());
+		};
+		file.sync_all()
+			.map_err(|error| format!("Failed to flush downloaded file: {error}"))?;
+		drop(file);
+
+		if !overwrite {
+			match fs::hard_link(&partial_path, out_path) {
+				Ok(()) => {
+					let _ = fs::remove_file(&partial_path);
+					self.path = None;
+					return Ok(());
+				}
+				Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+					return Err(
+						"Destination already exists (pass --overwrite to replace)".to_owned()
+					);
+				}
+				Err(error)
+					if matches!(
+						error.kind(),
+						io::ErrorKind::Unsupported | io::ErrorKind::PermissionDenied
+					) =>
+				{
+					// Atomic no-clobber claim on filesystems that do not support hard links.
+					let placeholder = fs::OpenOptions::new()
+						.write(true)
+						.create_new(true)
+						.open(out_path)
+						.map_err(|claim_err| {
+							if claim_err.kind() == io::ErrorKind::AlreadyExists {
+								"Destination already exists (pass --overwrite to replace)"
+									.to_owned()
+							} else {
+								format!("Failed to create destination file: {claim_err}")
+							}
+						})?;
+					drop(placeholder);
+					if let Err(rename_err) = fs::rename(&partial_path, out_path) {
+						let _ = fs::remove_file(out_path);
+						return Err(format!("Failed to finalize downloaded file: {rename_err}"));
+					}
+					self.path = None;
+					return Ok(());
+				}
+				Err(error) => {
+					return Err(format!("Failed to publish downloaded file: {error}"));
+				}
+			}
+		}
+
+		match fs::symlink_metadata(out_path) {
+			Ok(meta) if meta.file_type().is_symlink() => {
+				return Err("Refusing to overwrite a symlink".to_owned());
+			}
+			Ok(meta) if !meta.is_file() => {
+				return Err("Destination exists and is not a regular file".to_owned());
+			}
+			Ok(_) => {}
+			Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+			Err(error) => return Err(format!("Cannot access destination: {error}")),
+		}
+		fs::rename(&partial_path, out_path)
+			.map_err(|error| format!("Failed to finalize downloaded file: {error}"))?;
+		self.path = None;
+		Ok(())
+	}
+}
+
+impl Drop for PartialFile {
+	fn drop(&mut self) {
+		self.file.take();
+		if let Some(path) = self.path.take() {
+			let _ = fs::remove_file(path);
+		}
+	}
+}
+
 fn main() -> ExitCode {
 	let parsed = match parse_args(std::env::args().skip(1).collect()) {
 		Ok(parsed) => parsed,
@@ -556,7 +833,7 @@ fn main() -> ExitCode {
 			return ExitCode::from(EXIT_USAGE);
 		}
 	};
-	let (socket, request, client_timeout) = match parsed {
+	let (socket, request, client_timeout, download) = match parsed {
 		Parsed::Help => {
 			print!("{HELP}");
 			return ExitCode::from(EXIT_OK);
@@ -569,8 +846,28 @@ fn main() -> ExitCode {
 			socket,
 			request,
 			client_timeout,
-		} => (socket, request, client_timeout),
+		} => (socket, request, client_timeout, None),
+		Parsed::RunDownload {
+			socket,
+			request,
+			out_path,
+			overwrite,
+			max_bytes,
+			client_timeout,
+		} => (
+			socket,
+			request,
+			client_timeout,
+			Some((out_path, overwrite, max_bytes)),
+		),
 	};
+
+	if let Some((ref out_path, overwrite, _)) = download
+		&& let Err(message) = validate_destination(out_path, overwrite)
+	{
+		print_error("invalid_destination", &message);
+		return ExitCode::from(EXIT_OTHER);
+	}
 
 	let endpoint = match resolve_cli_endpoint(socket) {
 		Ok(endpoint) => endpoint,
@@ -590,6 +887,52 @@ fn main() -> ExitCode {
 			return ExitCode::from(EXIT_OTHER);
 		}
 	};
+
+	if let Some((out_path, overwrite, max_bytes)) = download {
+		let mut partial = PartialFile::new(&out_path);
+		return match runtime.block_on(agent_ipc::call_download(
+			&endpoint,
+			&request,
+			max_bytes,
+			client_timeout,
+			|chunk| partial.write_chunk(chunk),
+		)) {
+			Ok(mut response) => {
+				if response.ok {
+					if let Err(message) = partial.commit(&out_path, overwrite) {
+						print_error("write_failed", &message);
+						return ExitCode::from(EXIT_OTHER);
+					}
+					if let Some(ResponseData::DownloadAttachment(ref mut info)) = response.result {
+						info.saved_path = Some(out_path.display().to_string());
+					}
+				}
+				let code = exit_code_for_response(&response);
+				if let Ok(line) = serde_json::to_string(&response) {
+					println!("{line}");
+				}
+				ExitCode::from(code)
+			}
+			Err(agent_ipc::ClientError::Connect(error)) => {
+				print_error(
+					"unreachable",
+					&format!(
+						"Could not connect to Serein at {}: {error}",
+						endpoint.display()
+					),
+				);
+				ExitCode::from(EXIT_UNREACHABLE)
+			}
+			Err(agent_ipc::ClientError::Timeout) => {
+				print_error("timeout", "Timed out waiting for Serein response");
+				ExitCode::from(EXIT_OTHER)
+			}
+			Err(error) => {
+				print_error("ipc_error", &error.to_string());
+				ExitCode::from(EXIT_OTHER)
+			}
+		};
+	}
 
 	match runtime.block_on(agent_ipc::call(&endpoint, &request, client_timeout)) {
 		Ok(response) => {
@@ -843,5 +1186,135 @@ mod tests {
 			exit_code_for_response(&make_thread_resp(CreateThreadStatus::Failed)),
 			EXIT_OTHER
 		);
+
+		assert!(parse_args(args(&["attachment"])).is_err());
+		assert!(parse_args(args(&["attachment", "list", "10", "20", "30"])).is_err());
+		assert!(parse_args(args(&["attachment", "download", "10", "20", "30"])).is_err());
+		assert!(
+			parse_args(args(&[
+				"attachment",
+				"download",
+				"10",
+				"20",
+				"30",
+				"--out",
+				"out.png",
+				"--max-bytes",
+				"0",
+			]))
+			.is_err()
+		);
+		assert!(
+			parse_args(args(&[
+				"attachment",
+				"download",
+				"10",
+				"20",
+				"30",
+				"--out",
+				"out.png",
+				"--max-bytes",
+				"26214401",
+			]))
+			.is_err()
+		);
+		let Parsed::RunDownload {
+			request,
+			out_path,
+			overwrite,
+			max_bytes,
+			..
+		} = parse_args(args(&[
+			"attachment",
+			"download",
+			"10",
+			"20",
+			"30",
+			"--out",
+			"dir/out.png",
+			"--overwrite",
+			"--max-bytes",
+			"4096",
+		]))
+		.unwrap()
+		else {
+			panic!("expected attachment download");
+		};
+		assert_eq!(
+			request.method,
+			Method::DownloadAttachment(DownloadAttachmentParams {
+				channel: "10".into(),
+				message_id: "20".into(),
+				attachment_id: "30".into(),
+				max_bytes: Some(4096),
+			})
+		);
+		assert_eq!(out_path, PathBuf::from("dir/out.png"));
+		assert!(overwrite);
+		assert_eq!(max_bytes, 4096);
+	}
+
+	#[test]
+	fn partial_file_enforces_no_clobber_overwrite_symlink_and_drop_cleanup() {
+		let dir = std::env::temp_dir().join(format!(
+			"serein-ctl-partial-test-{}-{}",
+			std::process::id(),
+			SystemTime::now()
+				.duration_since(UNIX_EPOCH)
+				.unwrap_or_default()
+				.as_nanos()
+		));
+		fs::create_dir_all(&dir).unwrap();
+		let dest = dir.join("image.png");
+
+		// Uncommitted PartialFile removes its temporary sibling on Drop.
+		let mut dropped = PartialFile::new(&dest);
+		dropped.write_chunk(b"partial-bytes").unwrap();
+		let temp_path = dropped.path.clone().unwrap();
+		assert!(temp_path.exists());
+		drop(dropped);
+		assert!(!temp_path.exists());
+		assert!(!dest.exists());
+
+		// Commit writes file without clobbering existing destination.
+		validate_destination(&dest, false).unwrap();
+		let mut ok_partial = PartialFile::new(&dest);
+		ok_partial.write_chunk(b"first").unwrap();
+		ok_partial.commit(&dest, false).unwrap();
+		assert_eq!(fs::read(&dest).unwrap(), b"first");
+
+		assert!(validate_destination(&dest, false).is_err());
+		let mut clobber = PartialFile::new(&dest);
+		clobber.write_chunk(b"second").unwrap();
+		let clobber_temp = clobber.path.clone().unwrap();
+		assert!(clobber.commit(&dest, false).is_err());
+		assert!(!clobber_temp.exists());
+		assert_eq!(fs::read(&dest).unwrap(), b"first");
+
+		// --overwrite replaces an existing regular file atomically.
+		validate_destination(&dest, true).unwrap();
+		let mut replace = PartialFile::new(&dest);
+		replace.write_chunk(b"replaced").unwrap();
+		replace.commit(&dest, true).unwrap();
+		assert_eq!(fs::read(&dest).unwrap(), b"replaced");
+
+		// Directories are rejected.
+		let subdir = dir.join("subdir");
+		fs::create_dir(&subdir).unwrap();
+		assert!(validate_destination(&subdir, true).is_err());
+
+		// Symlinks are rejected even with --overwrite.
+		#[cfg(unix)]
+		{
+			let link = dir.join("link.png");
+			std::os::unix::fs::symlink(&dest, &link).unwrap();
+			assert!(validate_destination(&link, true).is_err());
+			let mut symlink_partial = PartialFile::new(&link);
+			symlink_partial.write_chunk(b"bad").unwrap();
+			assert!(symlink_partial.commit(&link, true).is_err());
+			assert_eq!(fs::read(&dest).unwrap(), b"replaced");
+		}
+
+		let _ = fs::remove_dir_all(&dir);
 	}
 }

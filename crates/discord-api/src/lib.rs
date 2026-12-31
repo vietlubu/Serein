@@ -1529,6 +1529,29 @@ impl DiscordApi {
 		}
 		Ok(messages.into_iter().map(MessageDto::into_model).collect())
 	}
+	/// Fetch one specific message via history (`?limit=1&around={message}`) under `SPECULATIVE`
+	/// for normal-user sessions. Never returns a neighbor message.
+	pub async fn fetch_channel_message(
+		&self,
+		channel: Id,
+		message: Id,
+	) -> Result<Option<model::Message>, Failure> {
+		if channel.0 == 0 || message.0 == 0 {
+			return Err(Failure::Protocol);
+		}
+		let path = format!("/channels/{channel}/messages?limit=1&around={message}");
+		let bytes = SPECULATIVE
+			.scope((), self.request(Method::GET, &path, None))
+			.await?;
+		let messages = decode::<Vec<MessageDto>>(&bytes).map_err(|_| Failure::Protocol)?;
+		if messages.len() > 1 {
+			return Err(Failure::Capacity);
+		}
+		Ok(messages
+			.into_iter()
+			.find(|dto| dto.id == message && dto.channel_id == channel)
+			.map(MessageDto::into_model))
+	}
 	/// One bounded 50-message history page, before or after a cursor or at the latest message.
 	async fn history(
 		&self,
@@ -5303,6 +5326,56 @@ mod tests {
 				assert_eq!(result.err(), Some(Failure::Protocol));
 			}
 		}
+	}
+
+	#[tokio::test]
+	async fn fetch_channel_message_requires_exact_match_and_keeps_attachments() {
+		for (body, expect_some) in [
+			(
+				r#"[{"id":"70","channel_id":"20","author":{"id":"9","username":"Synthetic"},"content":"with file","attachments":[{"id":"88","filename":"shot.png","size":123,"content_type":"image/png","url":"https://cdn.discordapp.com/attachments/20/88/shot.png?ex=1&is=1&hm=a"}]}]"#,
+				true,
+			),
+			(
+				r#"[{"id":"71","channel_id":"20","author":{"id":"9","username":"Synthetic"},"content":"neighbor"}]"#,
+				false,
+			),
+			("[]", false),
+		] {
+			let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+			let mut api = DiscordApi::new(Arc::new(
+				SessionSecret::from_owner_input("SYNTHETIC_FETCH_MESSAGE_TOKEN".into()).unwrap(),
+			))
+			.unwrap();
+			api.base = format!("http://{}", listener.local_addr().unwrap());
+			let server = tokio::spawn(async move {
+				serve(&listener, "/channels/20/messages?limit=1&around=70", body).await;
+			});
+			let fetched = tokio::time::timeout(
+				Duration::from_secs(10),
+				api.fetch_channel_message(Id(20), Id(70)),
+			)
+			.await
+			.unwrap()
+			.unwrap();
+			server.await.unwrap();
+			if expect_some {
+				let message = fetched.expect("exact message");
+				assert_eq!((message.id, message.channel), (Id(70), Id(20)));
+				assert_eq!(message.attachments.len(), 1);
+				assert_eq!(message.attachments[0].id, Id(88));
+				assert_eq!(message.attachments[0].filename, "shot.png");
+			} else {
+				assert!(fetched.is_none());
+			}
+		}
+		let api = DiscordApi::new(Arc::new(
+			SessionSecret::from_owner_input("SYNTHETIC_FETCH_MESSAGE_TOKEN".into()).unwrap(),
+		))
+		.unwrap();
+		assert_eq!(
+			api.fetch_channel_message(Id(0), Id(70)).await.err(),
+			Some(Failure::Protocol)
+		);
 	}
 
 	#[tokio::test]

@@ -4,7 +4,9 @@
 use model::Id;
 use serde::{Deserialize, Serialize};
 use std::{ffi::OsString, io, path::PathBuf, time::Duration};
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{
+	AsyncBufRead, AsyncBufReadExt, AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader,
+};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const MAX_REQUEST_BYTES: usize = 32 * 1024;
@@ -28,6 +30,11 @@ pub const MAX_SEND_TEXT_BYTES: usize = 8192;
 pub const MAX_MESSAGE_CONTENT_BYTES: usize = 4096;
 pub const MAX_THREAD_NAME_CHARS: usize = 100;
 pub const MAX_THREAD_NAME_BYTES: usize = 400;
+pub const MAX_AGENT_ATTACHMENT_BYTES: u64 = 25 * 1024 * 1024;
+pub const MAX_ATTACHMENT_CHUNK_BYTES: usize = 64 * 1024;
+pub const MAX_ATTACHMENT_FILENAME_BYTES: usize = 256;
+pub const MAX_ATTACHMENT_DESCRIPTION_BYTES: usize = 512;
+pub const MAX_ATTACHMENT_CONTENT_TYPE_BYTES: usize = 128;
 
 #[cfg(unix)]
 const CONTROL_SOCKET_NAME: &str = "control.sock";
@@ -198,6 +205,7 @@ pub enum Method {
 	Send(SendParams),
 	CreateThread(CreateThreadParams),
 	Forward(ForwardParams),
+	DownloadAttachment(DownloadAttachmentParams),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -276,6 +284,15 @@ pub struct ForwardParams {
 	pub to_channel: String,
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub timeout_ms: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DownloadAttachmentParams {
+	pub channel: String,
+	pub message_id: String,
+	pub attachment_id: String,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub max_bytes: Option<u64>,
 }
 
 impl Request {
@@ -461,6 +478,27 @@ impl Request {
 				}
 				Ok(())
 			}
+			Method::DownloadAttachment(params) => {
+				if parse_snowflake(&params.channel).is_none() {
+					return Err((ErrorCode::InvalidRequest, "Invalid channel ID"));
+				}
+				if parse_snowflake(&params.message_id).is_none() {
+					return Err((ErrorCode::InvalidRequest, "Invalid message ID"));
+				}
+				if parse_snowflake(&params.attachment_id).is_none() {
+					return Err((ErrorCode::InvalidRequest, "Invalid attachment ID"));
+				}
+				if params
+					.max_bytes
+					.is_some_and(|bytes| bytes == 0 || bytes > MAX_AGENT_ATTACHMENT_BYTES)
+				{
+					return Err((
+						ErrorCode::InvalidRequest,
+						"max_bytes must be between 1 and 26214400",
+					));
+				}
+				Ok(())
+			}
 		}
 	}
 }
@@ -481,6 +519,7 @@ pub enum ErrorCode {
 	AccountChanged,
 	Cancelled,
 	Timeout,
+	TooLarge,
 	Internal,
 }
 
@@ -534,6 +573,7 @@ pub enum ResponseData {
 	Send(SendResult),
 	CreateThread(CreateThreadResult),
 	Forward(ForwardResult),
+	DownloadAttachment(DownloadAttachmentResult),
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -620,6 +660,56 @@ pub enum MessageSource {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AttachmentItem {
+	pub id: String,
+	pub filename: String,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub content_type: Option<String>,
+	pub size: u64,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub width: Option<u32>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub height: Option<u32>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub description: Option<String>,
+	pub is_image: bool,
+	pub is_video: bool,
+	pub is_audio: bool,
+	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
+	pub spoiler: bool,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub duration_ms: Option<u32>,
+}
+
+impl AttachmentItem {
+	pub fn from_model(attachment: &model::Attachment) -> Self {
+		let (filename, _) = truncate_utf8(&attachment.filename, MAX_ATTACHMENT_FILENAME_BYTES);
+		let content_type = attachment
+			.content_type
+			.as_deref()
+			.map(|ct| truncate_utf8(ct, MAX_ATTACHMENT_CONTENT_TYPE_BYTES).0);
+		let description = attachment
+			.description
+			.as_deref()
+			.map(|desc| truncate_utf8(desc, MAX_ATTACHMENT_DESCRIPTION_BYTES).0);
+		Self {
+			id: attachment.id.to_string(),
+			filename,
+			content_type,
+			size: attachment.size,
+			width: (attachment.media.width > 0).then_some(attachment.media.width),
+			height: (attachment.media.height > 0).then_some(attachment.media.height),
+			description,
+			is_image: attachment.is_image(),
+			is_video: attachment.is_video(),
+			is_audio: attachment.is_audio(),
+			spoiler: attachment.spoiler,
+			duration_ms: attachment.duration_ms,
+		}
+	}
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MessageItem {
 	pub id: String,
 	pub channel_id: String,
@@ -631,6 +721,8 @@ pub struct MessageItem {
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub reply_to: Option<String>,
 	pub attachment_count: usize,
+	#[serde(default, skip_serializing_if = "Vec::is_empty")]
+	pub attachments: Vec<AttachmentItem>,
 	pub embed_count: usize,
 	pub mention_everyone: bool,
 	#[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -653,6 +745,12 @@ impl MessageItem {
 			.take(50)
 			.map(|user| user.id.to_string())
 			.collect();
+		let attachments = message
+			.attachments
+			.iter()
+			.take(model::MAX_ATTACHMENTS)
+			.map(AttachmentItem::from_model)
+			.collect();
 		Self {
 			id: message.id.to_string(),
 			channel_id: message.channel.to_string(),
@@ -663,6 +761,7 @@ impl MessageItem {
 			edited: message.edited,
 			reply_to: message.reply_to.map(|id| id.to_string()),
 			attachment_count: message.attachments.len(),
+			attachments,
 			embed_count: message.embeds.len(),
 			mention_everyone: message.mention_everyone,
 			mention_ids,
@@ -774,6 +873,29 @@ pub struct ForwardResult {
 	pub retry_safe: bool,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DownloadAttachmentResult {
+	pub account_id: String,
+	pub channel_id: String,
+	pub message_id: String,
+	pub attachment_id: String,
+	pub filename: String,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub content_type: Option<String>,
+	pub size: u64,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub width: Option<u32>,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub height: Option<u32>,
+	pub is_image: bool,
+	pub is_video: bool,
+	pub is_audio: bool,
+	#[serde(default, skip_serializing_if = "std::ops::Not::not")]
+	pub spoiler: bool,
+	#[serde(default, skip_serializing_if = "Option::is_none")]
+	pub saved_path: Option<String>,
+}
+
 /// Read one newline-delimited JSON frame without allocating past `limit`.
 pub async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R, limit: usize) -> io::Result<Vec<u8>> {
 	let mut buf = Vec::new();
@@ -814,6 +936,128 @@ pub async fn read_frame<R: AsyncRead + Unpin>(reader: &mut R, limit: usize) -> i
 			));
 		}
 		buf.extend_from_slice(&chunk[..read]);
+	}
+}
+
+/// Read one newline-delimited JSON frame from a buffered reader so bytes following `\n`
+/// (such as binary attachment chunks) remain available for subsequent reads.
+pub async fn read_frame_buffered<R: AsyncBufRead + Unpin>(
+	reader: &mut R,
+	limit: usize,
+) -> io::Result<Vec<u8>> {
+	let mut buf = Vec::new();
+	loop {
+		let available = reader.fill_buf().await?;
+		if available.is_empty() {
+			if buf.is_empty() {
+				return Err(io::Error::new(
+					io::ErrorKind::UnexpectedEof,
+					"IPC peer closed before sending a frame",
+				));
+			}
+			return Err(io::Error::new(
+				io::ErrorKind::UnexpectedEof,
+				"IPC frame terminated without newline",
+			));
+		}
+		if let Some(newline) = available.iter().position(|&b| b == b'\n') {
+			if buf.len() + newline > limit {
+				return Err(io::Error::new(
+					io::ErrorKind::InvalidData,
+					"IPC frame exceeds size limit",
+				));
+			}
+			buf.extend_from_slice(&available[..newline]);
+			reader.consume(newline + 1);
+			if buf.last() == Some(&b'\r') {
+				buf.pop();
+			}
+			return Ok(buf);
+		}
+		if buf.len() + available.len() > limit {
+			return Err(io::Error::new(
+				io::ErrorKind::InvalidData,
+				"IPC frame exceeds size limit",
+			));
+		}
+		let len = available.len();
+		buf.extend_from_slice(available);
+		reader.consume(len);
+	}
+}
+
+/// Write one length-prefixed binary attachment chunk (`u32` big-endian len + bytes).
+pub async fn write_binary_chunk<W: AsyncWrite + Unpin>(
+	writer: &mut W,
+	chunk: &[u8],
+) -> io::Result<()> {
+	if chunk.is_empty() || chunk.len() > MAX_ATTACHMENT_CHUNK_BYTES {
+		return Err(io::Error::new(
+			io::ErrorKind::InvalidInput,
+			"Binary chunk length out of bounds",
+		));
+	}
+	let len = (chunk.len() as u32).to_be_bytes();
+	writer.write_all(&len).await?;
+	writer.write_all(chunk).await
+}
+
+/// Terminate a binary attachment stream with a zero-length chunk and flush.
+pub async fn write_binary_eof<W: AsyncWrite + Unpin>(writer: &mut W) -> io::Result<()> {
+	writer.write_all(&0u32.to_be_bytes()).await?;
+	writer.flush().await
+}
+
+/// Read length-prefixed binary chunks until the zero-length terminator, validating bounds
+/// and exact expected byte count.
+pub async fn read_binary_stream<R: AsyncRead + Unpin, F>(
+	reader: &mut R,
+	expected_bytes: u64,
+	max_bytes: u64,
+	mut on_chunk: F,
+) -> io::Result<u64>
+where
+	F: FnMut(&[u8]) -> io::Result<()>,
+{
+	if expected_bytes > max_bytes {
+		return Err(io::Error::new(
+			io::ErrorKind::InvalidData,
+			"Attachment exceeds allowed size limit",
+		));
+	}
+	let mut total = 0u64;
+	let mut len_buf = [0u8; 4];
+	let mut payload = vec![0u8; MAX_ATTACHMENT_CHUNK_BYTES];
+	loop {
+		reader.read_exact(&mut len_buf).await?;
+		let len = u32::from_be_bytes(len_buf) as usize;
+		if len == 0 {
+			if total != expected_bytes {
+				return Err(io::Error::new(
+					io::ErrorKind::UnexpectedEof,
+					"Attachment stream ended with unexpected byte count",
+				));
+			}
+			return Ok(total);
+		}
+		if len > MAX_ATTACHMENT_CHUNK_BYTES {
+			return Err(io::Error::new(
+				io::ErrorKind::InvalidData,
+				"Binary attachment chunk exceeds limit",
+			));
+		}
+		let next_total = total.checked_add(len as u64).ok_or_else(|| {
+			io::Error::new(io::ErrorKind::InvalidData, "Attachment size overflow")
+		})?;
+		if next_total > expected_bytes || next_total > max_bytes {
+			return Err(io::Error::new(
+				io::ErrorKind::InvalidData,
+				"Attachment stream exceeded expected byte count",
+			));
+		}
+		reader.read_exact(&mut payload[..len]).await?;
+		on_chunk(&payload[..len])?;
+		total = next_total;
 	}
 }
 
@@ -868,6 +1112,25 @@ pub async fn call(
 		.map_err(|_| ClientError::Timeout)?
 }
 
+/// Send one download request and stream binary attachment chunks into `on_chunk` when approved.
+pub async fn call_download<F>(
+	endpoint: &Endpoint,
+	request: &Request,
+	max_bytes: u64,
+	timeout: Duration,
+	on_chunk: F,
+) -> Result<Response, ClientError>
+where
+	F: FnMut(&[u8]) -> io::Result<()>,
+{
+	tokio::time::timeout(
+		timeout,
+		call_download_inner(endpoint, request, max_bytes, on_chunk),
+	)
+	.await
+	.map_err(|_| ClientError::Timeout)?
+}
+
 async fn call_inner(endpoint: &Endpoint, request: &Request) -> Result<Response, ClientError> {
 	match endpoint {
 		#[cfg(unix)]
@@ -879,18 +1142,50 @@ async fn call_inner(endpoint: &Endpoint, request: &Request) -> Result<Response, 
 		}
 		#[cfg(windows)]
 		Endpoint::NamedPipe(name) => {
-			use tokio::net::windows::named_pipe::ClientOptions;
-			const ERROR_PIPE_BUSY: i32 = 231;
-			let mut stream = loop {
-				match ClientOptions::new().open(name) {
-					Ok(client) => break client,
-					Err(error) if error.raw_os_error() == Some(ERROR_PIPE_BUSY) => {
-						tokio::time::sleep(Duration::from_millis(25)).await;
-					}
-					Err(error) => return Err(ClientError::Connect(error)),
-				}
-			};
+			let mut stream = connect_pipe(name).await?;
 			exchange(&mut stream, request).await
+		}
+	}
+}
+
+async fn call_download_inner<F>(
+	endpoint: &Endpoint,
+	request: &Request,
+	max_bytes: u64,
+	on_chunk: F,
+) -> Result<Response, ClientError>
+where
+	F: FnMut(&[u8]) -> io::Result<()>,
+{
+	match endpoint {
+		#[cfg(unix)]
+		Endpoint::Unix(path) => {
+			let mut stream = tokio::net::UnixStream::connect(path)
+				.await
+				.map_err(ClientError::Connect)?;
+			exchange_download(&mut stream, request, max_bytes, on_chunk).await
+		}
+		#[cfg(windows)]
+		Endpoint::NamedPipe(name) => {
+			let mut stream = connect_pipe(name).await?;
+			exchange_download(&mut stream, request, max_bytes, on_chunk).await
+		}
+	}
+}
+
+#[cfg(windows)]
+async fn connect_pipe(
+	name: &str,
+) -> Result<tokio::net::windows::named_pipe::NamedPipeClient, ClientError> {
+	use tokio::net::windows::named_pipe::ClientOptions;
+	const ERROR_PIPE_BUSY: i32 = 231;
+	loop {
+		match ClientOptions::new().open(name) {
+			Ok(client) => return Ok(client),
+			Err(error) if error.raw_os_error() == Some(ERROR_PIPE_BUSY) => {
+				tokio::time::sleep(Duration::from_millis(25)).await;
+			}
+			Err(error) => return Err(ClientError::Connect(error)),
 		}
 	}
 }
@@ -912,6 +1207,47 @@ async fn exchange<S: AsyncRead + AsyncWrite + Unpin>(
 			"unexpected protocol version {}",
 			response.version
 		)));
+	}
+	Ok(response)
+}
+
+async fn exchange_download<S: AsyncRead + AsyncWrite + Unpin, F>(
+	stream: &mut S,
+	request: &Request,
+	max_bytes: u64,
+	on_chunk: F,
+) -> Result<Response, ClientError>
+where
+	F: FnMut(&[u8]) -> io::Result<()>,
+{
+	let (read_half, mut write_half) = tokio::io::split(stream);
+	write_frame(&mut write_half, request, MAX_REQUEST_BYTES)
+		.await
+		.map_err(ClientError::Io)?;
+	let mut reader = BufReader::new(read_half);
+	let frame = read_frame_buffered(&mut reader, MAX_RESPONSE_BYTES)
+		.await
+		.map_err(ClientError::Io)?;
+	let response: Response =
+		serde_json::from_slice(&frame).map_err(|error| ClientError::Protocol(error.to_string()))?;
+	if response.version != PROTOCOL_VERSION {
+		return Err(ClientError::Protocol(format!(
+			"unexpected protocol version {}",
+			response.version
+		)));
+	}
+	if response.ok {
+		let Some(ResponseData::DownloadAttachment(ref info)) = response.result else {
+			return Err(ClientError::Protocol(
+				"unexpected response payload for attachment download".into(),
+			));
+		};
+		if info.size == 0 {
+			return Err(ClientError::Protocol("empty attachment stream".into()));
+		}
+		read_binary_stream(&mut reader, info.size, max_bytes, on_chunk)
+			.await
+			.map_err(ClientError::Io)?;
 	}
 	Ok(response)
 }
@@ -1119,6 +1455,211 @@ mod tests {
 		assert_eq!(
 			serde_json::from_str::<CreateThreadStatus>(&thread_staged).unwrap(),
 			CreateThreadStatus::Staged
+		);
+
+		assert!(
+			Request::new(Method::DownloadAttachment(DownloadAttachmentParams {
+				channel: "10".into(),
+				message_id: "20".into(),
+				attachment_id: "30".into(),
+				max_bytes: Some(MAX_AGENT_ATTACHMENT_BYTES),
+			}))
+			.validate()
+			.is_ok()
+		);
+		for bad in [
+			DownloadAttachmentParams {
+				channel: "0".into(),
+				message_id: "20".into(),
+				attachment_id: "30".into(),
+				max_bytes: None,
+			},
+			DownloadAttachmentParams {
+				channel: "10".into(),
+				message_id: "x".into(),
+				attachment_id: "30".into(),
+				max_bytes: None,
+			},
+			DownloadAttachmentParams {
+				channel: "10".into(),
+				message_id: "20".into(),
+				attachment_id: "0".into(),
+				max_bytes: None,
+			},
+			DownloadAttachmentParams {
+				channel: "10".into(),
+				message_id: "20".into(),
+				attachment_id: "30".into(),
+				max_bytes: Some(0),
+			},
+			DownloadAttachmentParams {
+				channel: "10".into(),
+				message_id: "20".into(),
+				attachment_id: "30".into(),
+				max_bytes: Some(MAX_AGENT_ATTACHMENT_BYTES + 1),
+			},
+		] {
+			assert_eq!(
+				Request::new(Method::DownloadAttachment(bad))
+					.validate()
+					.unwrap_err()
+					.0,
+				ErrorCode::InvalidRequest
+			);
+		}
+
+		// MessageItem includes bounded attachment metadata without raw URLs.
+		let msg = model::Message {
+			id: Id(1),
+			channel: Id(2),
+			author: model::User {
+				kind: Default::default(),
+				webhook: false,
+				id: Id(3),
+				name: "Tester".into(),
+				username: None,
+				avatar: None,
+				discriminator: 0,
+				primary_guild: None,
+				cosmetics: None,
+			},
+			attachments: vec![model::Attachment {
+				id: Id(42),
+				filename: format!("{}.png", "a".repeat(300)),
+				description: Some("d".repeat(600)),
+				content_type: Some("image/png".into()),
+				size: 1234,
+				media: model::EmbedMedia {
+					url: Some("https://cdn.discordapp.com/attachments/2/42/secret?hm=1".into()),
+					proxy_url: Some("https://media.discordapp.net/attachments/2/42/secret".into()),
+					width: 800,
+					height: 600,
+					..Default::default()
+				},
+				spoiler: true,
+				duration_ms: None,
+				waveform: Vec::new(),
+			}],
+			poll: None,
+			sticker_items: Vec::new(),
+			flags: 0,
+			ephemeral: false,
+			components: Vec::new(),
+			application_id: None,
+			reactions: None,
+			author_roles: Vec::new(),
+			author_nick: None,
+			content: "look".into(),
+			mentions: Vec::new(),
+			mention_roles: Vec::new(),
+			mention_everyone: false,
+			suppress_notifications: false,
+			edited: false,
+			edited_at: None,
+			revision: 0,
+			nonce: None,
+			reply_to: None,
+			thread: None,
+			kind: 0,
+			reply_deleted: false,
+			forwarded: false,
+			forward_origin: None,
+			interaction: None,
+			unsupported: false,
+			extra_content: Default::default(),
+			embeds: Vec::new(),
+			embeds_suppressed: false,
+		};
+		let item = MessageItem::from_model(&msg);
+		assert_eq!(item.attachment_count, 1);
+		assert_eq!(item.attachments.len(), 1);
+		let att = &item.attachments[0];
+		assert_eq!(att.id, "42");
+		assert_eq!(att.filename.len(), MAX_ATTACHMENT_FILENAME_BYTES);
+		assert_eq!(
+			att.description.as_deref().unwrap().len(),
+			MAX_ATTACHMENT_DESCRIPTION_BYTES
+		);
+		assert_eq!((att.width, att.height), (Some(800), Some(600)));
+		assert!(att.is_image && !att.is_video && !att.is_audio && att.spoiler);
+		let serialized = serde_json::to_string(&item).unwrap();
+		assert!(!serialized.contains("cdn.discordapp.com"));
+		assert!(!serialized.contains("media.discordapp.net"));
+
+		// Framed JSON + binary stream roundtrip preserves bytes written right after '\n'.
+		let payload = b"hello-binary-attachment-bytes";
+		let (mut tx, rx) = tokio::io::duplex(4096);
+		let header = Response::ok(ResponseData::DownloadAttachment(DownloadAttachmentResult {
+			account_id: "3".into(),
+			channel_id: "2".into(),
+			message_id: "1".into(),
+			attachment_id: "42".into(),
+			filename: "a.png".into(),
+			content_type: Some("image/png".into()),
+			size: payload.len() as u64,
+			width: Some(10),
+			height: Some(10),
+			is_image: true,
+			is_video: false,
+			is_audio: false,
+			spoiler: false,
+			saved_path: None,
+		}));
+		write_frame(&mut tx, &header, MAX_RESPONSE_BYTES)
+			.await
+			.unwrap();
+		write_binary_chunk(&mut tx, &payload[..10]).await.unwrap();
+		write_binary_chunk(&mut tx, &payload[10..]).await.unwrap();
+		write_binary_eof(&mut tx).await.unwrap();
+
+		let mut reader = BufReader::new(rx);
+		let frame = read_frame_buffered(&mut reader, MAX_RESPONSE_BYTES)
+			.await
+			.unwrap();
+		let decoded: Response = serde_json::from_slice(&frame).unwrap();
+		let Some(ResponseData::DownloadAttachment(info)) = decoded.result else {
+			panic!("expected DownloadAttachment");
+		};
+		let mut collected = Vec::new();
+		let read = read_binary_stream(&mut reader, info.size, 1024, |chunk| {
+			collected.extend_from_slice(chunk);
+			Ok(())
+		})
+		.await
+		.unwrap();
+		assert_eq!(read, payload.len() as u64);
+		assert_eq!(collected, payload);
+
+		// Truncated stream (missing zero EOF terminator) must error.
+		let (mut tx2, mut rx2) = tokio::io::duplex(256);
+		write_binary_chunk(&mut tx2, b"abc").await.unwrap();
+		drop(tx2);
+		assert!(
+			read_binary_stream(&mut rx2, 3, 10, |_| Ok(()))
+				.await
+				.is_err()
+		);
+
+		// Oversized chunk header must error.
+		let (mut tx3, mut rx3) = tokio::io::duplex(256);
+		let bad_len = (MAX_ATTACHMENT_CHUNK_BYTES as u32 + 1).to_be_bytes();
+		tx3.write_all(&bad_len).await.unwrap();
+		assert_eq!(
+			read_binary_stream(&mut rx3, 100, 1024, |_| Ok(()))
+				.await
+				.unwrap_err()
+				.kind(),
+			io::ErrorKind::InvalidData
+		);
+
+		// Byte-count mismatch at EOF terminator must error.
+		let (mut tx4, mut rx4) = tokio::io::duplex(256);
+		write_binary_chunk(&mut tx4, b"ab").await.unwrap();
+		write_binary_eof(&mut tx4).await.unwrap();
+		assert!(
+			read_binary_stream(&mut rx4, 5, 10, |_| Ok(()))
+				.await
+				.is_err()
 		);
 	}
 }

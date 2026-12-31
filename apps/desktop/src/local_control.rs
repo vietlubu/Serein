@@ -7,13 +7,15 @@ use crate::{
 	tray_window,
 };
 use agent_ipc::{
-	AccountInfo, ChannelFilter, ChannelInfo, ChannelsParams, ChannelsResult, CreateThreadParams,
-	CreateThreadResult, CreateThreadStatus, DEFAULT_CHANNELS_LIMIT, DEFAULT_INBOX_LIMIT,
-	DEFAULT_MESSAGES_LIMIT, DEFAULT_WAIT_TIMEOUT_MS, Endpoint, ErrorCode, ForwardParams,
-	ForwardResult, InboxEntry, InboxParams, InboxResult, MAX_RESPONSE_BYTES, MessageItem,
-	MessageSource, MessagesParams, MessagesResult, Method, Request, Response, ResponseData,
-	SendParams, SendResult, SendStatus, StatusResult, WaitEvent, WaitEventKind, WaitParams,
-	WaitResult, parse_snowflake, read_frame, truncate_utf8, write_frame,
+	AccountInfo, AttachmentItem, ChannelFilter, ChannelInfo, ChannelsParams, ChannelsResult,
+	CreateThreadParams, CreateThreadResult, CreateThreadStatus, DEFAULT_CHANNELS_LIMIT,
+	DEFAULT_INBOX_LIMIT, DEFAULT_MESSAGES_LIMIT, DEFAULT_WAIT_TIMEOUT_MS, DownloadAttachmentParams,
+	DownloadAttachmentResult, Endpoint, ErrorCode, ForwardParams, ForwardResult, InboxEntry,
+	InboxParams, InboxResult, MAX_AGENT_ATTACHMENT_BYTES, MAX_ATTACHMENT_CHUNK_BYTES,
+	MAX_RESPONSE_BYTES, MessageItem, MessageSource, MessagesParams, MessagesResult, Method,
+	Request, Response, ResponseData, SendParams, SendResult, SendStatus, StatusResult, WaitEvent,
+	WaitEventKind, WaitParams, WaitResult, parse_snowflake, read_frame, truncate_utf8,
+	write_binary_chunk, write_binary_eof, write_frame,
 };
 use client_core::{
 	Command, Event, Reply, State,
@@ -29,13 +31,15 @@ use std::{
 	time::{Duration, Instant},
 };
 use tokio::{
-	io::AsyncReadExt,
+	io::{AsyncReadExt, AsyncWrite},
 	runtime::Handle,
 	sync::{Semaphore, broadcast, mpsc, oneshot, watch},
 	task::JoinHandle,
 };
 
 const MAX_CLIENTS: usize = 8;
+const MAX_AGENT_DOWNLOADS: usize = 2;
+const DOWNLOAD_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 const REQUEST_QUEUE: usize = 16;
 const REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(5);
 const POST_CONFIRM_SEND_TIMEOUT: Duration = Duration::from_secs(30);
@@ -109,6 +113,10 @@ enum UiRequest {
 		params: CreateThreadParams,
 		reply: oneshot::Sender<CreateThreadDispatch>,
 	},
+	DownloadAttachment {
+		params: DownloadAttachmentParams,
+		reply: oneshot::Sender<DownloadDispatch>,
+	},
 	RegisterCreatedThread {
 		account_id: Id,
 		generation: u64,
@@ -144,6 +152,20 @@ enum CreateThreadDispatch {
 		name: String,
 		message: Option<Id>,
 		private: bool,
+		api: Arc<DiscordApi>,
+	},
+}
+
+enum DownloadDispatch {
+	Immediate(Response),
+	Stream {
+		account_id: Id,
+		generation: u64,
+		channel: Id,
+		message_id: Id,
+		attachment_id: Id,
+		max_bytes: u64,
+		cached: Option<model::Attachment>,
 		api: Arc<DiscordApi>,
 	},
 }
@@ -1088,6 +1110,10 @@ impl Controller {
 					alerts,
 				);
 			}
+			UiRequest::DownloadAttachment { params, reply } => {
+				let api = connection.and_then(|conn| conn.agent_api.borrow().clone());
+				let _ = reply.send(handle_download_attachment(state, allowed, api, &params));
+			}
 			UiRequest::RegisterCreatedThread {
 				account_id,
 				generation,
@@ -1819,6 +1845,427 @@ fn build_messages_result(
 	}
 }
 
+fn handle_download_attachment(
+	state: &State,
+	allowed: &BTreeSet<Id>,
+	api: Option<Arc<DiscordApi>>,
+	params: &DownloadAttachmentParams,
+) -> DownloadDispatch {
+	if state.auth != AuthState::Authenticated {
+		return DownloadDispatch::Immediate(Response::err(
+			ErrorCode::NotAuthenticated,
+			"Sign in to Serein first",
+		));
+	}
+	let Some(api) = api else {
+		return DownloadDispatch::Immediate(Response::err(
+			ErrorCode::NotConnected,
+			"Serein is not connected to Discord",
+		));
+	};
+	let (Some(channel_id), Some(message_id), Some(attachment_id)) = (
+		parse_snowflake(&params.channel),
+		parse_snowflake(&params.message_id),
+		parse_snowflake(&params.attachment_id),
+	) else {
+		return DownloadDispatch::Immediate(Response::err(
+			ErrorCode::InvalidRequest,
+			"Invalid channel, message, or attachment ID",
+		));
+	};
+	if !allowed.contains(&channel_id) || !state.can_read_history(channel_id) {
+		return DownloadDispatch::Immediate(Response::err(
+			ErrorCode::NotAllowed,
+			"Conversation is not allowed for local tools",
+		));
+	}
+	let Some(account_id) = state.user.as_ref().map(|user| user.id) else {
+		return DownloadDispatch::Immediate(Response::err(
+			ErrorCode::NotAuthenticated,
+			"Sign in to Serein first",
+		));
+	};
+	let max_bytes = params
+		.max_bytes
+		.unwrap_or(MAX_AGENT_ATTACHMENT_BYTES)
+		.min(MAX_AGENT_ATTACHMENT_BYTES);
+	let cached = state
+		.message(message_id)
+		.filter(|message| message.channel == channel_id)
+		.and_then(|message| {
+			message
+				.attachments
+				.iter()
+				.find(|attachment| attachment.id == attachment_id)
+				.cloned()
+		});
+	if let Some(ref attachment) = cached
+		&& let Err((code, message)) = validate_download_preflight(attachment, max_bytes)
+	{
+		return DownloadDispatch::Immediate(Response::err(code, message));
+	}
+	DownloadDispatch::Stream {
+		account_id,
+		generation: state.generation,
+		channel: channel_id,
+		message_id,
+		attachment_id,
+		max_bytes,
+		cached,
+		api,
+	}
+}
+
+fn validate_download_preflight(
+	attachment: &model::Attachment,
+	max_bytes: u64,
+) -> Result<url::Url, (ErrorCode, &'static str)> {
+	if attachment.size == 0 {
+		return Err((ErrorCode::NotFound, "Attachment is empty"));
+	}
+	if attachment.size > max_bytes {
+		return Err((ErrorCode::TooLarge, "Attachment exceeds allowed size limit"));
+	}
+	crate::downloads::original_url(attachment).ok_or((
+		ErrorCode::Forbidden,
+		"Attachment URL is not an allowed Discord CDN object",
+	))
+}
+
+async fn fetch_attachment_from_api(
+	api: &DiscordApi,
+	channel: Id,
+	message_id: Id,
+	attachment_id: Id,
+) -> Result<model::Attachment, (ErrorCode, &'static str)> {
+	match api.fetch_channel_message(channel, message_id).await {
+		Ok(Some(message)) => message
+			.attachments
+			.into_iter()
+			.find(|attachment| attachment.id == attachment_id)
+			.ok_or((ErrorCode::NotFound, "Attachment not found on message")),
+		Ok(None) => Err((ErrorCode::NotFound, "Message not found")),
+		Err(Failure::RateLimited | Failure::Capacity) => Err((
+			ErrorCode::RateLimited,
+			"Discord rate limit or spare REST capacity reached",
+		)),
+		Err(Failure::Forbidden) => Err((ErrorCode::Forbidden, "Cannot read this conversation")),
+		Err(Failure::Network) => {
+			Err((ErrorCode::NotConnected, "Network request to Discord failed"))
+		}
+		Err(_) => Err((ErrorCode::Internal, "Failed to fetch attachment metadata")),
+	}
+}
+
+async fn wait_session_revoked(
+	session_rx: &mut watch::Receiver<SessionSnapshot>,
+	generation: u64,
+	account_id: Id,
+	channel: Id,
+) {
+	loop {
+		if !session_rx.borrow().allows(generation, account_id, channel) {
+			return;
+		}
+		if session_rx.changed().await.is_err() {
+			return;
+		}
+	}
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn stream_attachment_download<R, W>(
+	reader: &mut R,
+	writer: &mut W,
+	session_rx: &mut watch::Receiver<SessionSnapshot>,
+	account_id: Id,
+	generation: u64,
+	channel: Id,
+	message_id: Id,
+	attachment_id: Id,
+	max_bytes: u64,
+	cached: Option<model::Attachment>,
+	api: Arc<DiscordApi>,
+) where
+	R: AsyncReadExt + Unpin,
+	W: AsyncWrite + Unpin,
+{
+	if !session_rx.borrow().allows(generation, account_id, channel) {
+		let _ = write_frame(
+			writer,
+			&Response::err(
+				ErrorCode::AccountChanged,
+				"Session or allowlist changed before download",
+			),
+			MAX_RESPONSE_BYTES,
+		)
+		.await;
+		return;
+	}
+
+	let (mut attachment, mut from_cache) = match cached {
+		Some(att) => (att, true),
+		None => {
+			let fetched = tokio::select! {
+				res = fetch_attachment_from_api(&api, channel, message_id, attachment_id) => res,
+				_ = read_peer_eof(reader) => return,
+				_ = wait_session_revoked(session_rx, generation, account_id, channel) => {
+					let _ = write_frame(
+						writer,
+						&Response::err(
+							ErrorCode::AccountChanged,
+							"Session or allowlist changed while resolving attachment",
+						),
+						MAX_RESPONSE_BYTES,
+					)
+					.await;
+					return;
+				}
+			};
+			match fetched {
+				Ok(att) => (att, false),
+				Err((code, message)) => {
+					let _ = write_frame(writer, &Response::err(code, message), MAX_RESPONSE_BYTES)
+						.await;
+					return;
+				}
+			}
+		}
+	};
+
+	let client = match client_core::fingerprint::client_builder()
+		.redirect(wreq::redirect::Policy::none())
+		.connect_timeout(Duration::from_secs(15))
+		.read_timeout(DOWNLOAD_IDLE_TIMEOUT)
+		.timeout(Duration::from_secs(160))
+		.build()
+	{
+		Ok(client) => client,
+		Err(_) => {
+			let _ = write_frame(
+				writer,
+				&Response::err(
+					ErrorCode::Internal,
+					"Attachment download client unavailable",
+				),
+				MAX_RESPONSE_BYTES,
+			)
+			.await;
+			return;
+		}
+	};
+
+	let (response, expected, meta) = loop {
+		if !session_rx.borrow().allows(generation, account_id, channel) {
+			let _ = write_frame(
+				writer,
+				&Response::err(
+					ErrorCode::AccountChanged,
+					"Session or allowlist changed before download",
+				),
+				MAX_RESPONSE_BYTES,
+			)
+			.await;
+			return;
+		}
+		let url = match validate_download_preflight(&attachment, max_bytes) {
+			Ok(url) => url,
+			Err((code, message)) => {
+				let _ =
+					write_frame(writer, &Response::err(code, message), MAX_RESPONSE_BYTES).await;
+				return;
+			}
+		};
+		let req = client_core::fingerprint::discord_request(client.get(url.as_str()), url.as_str())
+			.header(wreq::header::ACCEPT_ENCODING, "identity");
+		let sent = tokio::select! {
+			res = req.send() => res,
+			_ = read_peer_eof(reader) => return,
+			_ = wait_session_revoked(session_rx, generation, account_id, channel) => {
+				let _ = write_frame(
+					writer,
+					&Response::err(
+						ErrorCode::AccountChanged,
+						"Session or allowlist changed during download",
+					),
+					MAX_RESPONSE_BYTES,
+				)
+				.await;
+				return;
+			}
+		};
+		let response = match sent {
+			Ok(resp) => resp,
+			Err(_) => {
+				let _ = write_frame(
+					writer,
+					&Response::err(ErrorCode::NotConnected, "Attachment download failed"),
+					MAX_RESPONSE_BYTES,
+				)
+				.await;
+				return;
+			}
+		};
+		let status = response.status();
+		if from_cache
+			&& matches!(
+				status,
+				wreq::StatusCode::FORBIDDEN | wreq::StatusCode::NOT_FOUND | wreq::StatusCode::GONE
+			) {
+			drop(response);
+			let refreshed = tokio::select! {
+				res = fetch_attachment_from_api(&api, channel, message_id, attachment_id) => res,
+				_ = read_peer_eof(reader) => return,
+				_ = wait_session_revoked(session_rx, generation, account_id, channel) => {
+					let _ = write_frame(
+						writer,
+						&Response::err(
+							ErrorCode::AccountChanged,
+							"Session or allowlist changed while refreshing attachment",
+						),
+						MAX_RESPONSE_BYTES,
+					)
+					.await;
+					return;
+				}
+			};
+			match refreshed {
+				Ok(att) => {
+					attachment = att;
+					from_cache = false;
+					continue;
+				}
+				Err((code, message)) => {
+					let _ = write_frame(writer, &Response::err(code, message), MAX_RESPONSE_BYTES)
+						.await;
+					return;
+				}
+			}
+		}
+		if status != wreq::StatusCode::OK {
+			let (code, message) = match status {
+				wreq::StatusCode::NOT_FOUND | wreq::StatusCode::GONE => {
+					(ErrorCode::NotFound, "Attachment unavailable on Discord CDN")
+				}
+				wreq::StatusCode::FORBIDDEN => (
+					ErrorCode::Forbidden,
+					"Attachment URL rejected by Discord CDN",
+				),
+				_ => (ErrorCode::Internal, "Attachment download failed"),
+			};
+			let _ = write_frame(writer, &Response::err(code, message), MAX_RESPONSE_BYTES).await;
+			return;
+		}
+		if response
+			.headers()
+			.get(wreq::header::CONTENT_ENCODING)
+			.is_some_and(|encoding| encoding != "identity")
+		{
+			let _ = write_frame(
+				writer,
+				&Response::err(ErrorCode::Forbidden, "Unexpected attachment encoding"),
+				MAX_RESPONSE_BYTES,
+			)
+			.await;
+			return;
+		}
+		let expected = response.content_length().unwrap_or(attachment.size);
+		if expected == 0 {
+			let _ = write_frame(
+				writer,
+				&Response::err(ErrorCode::NotFound, "Attachment is empty"),
+				MAX_RESPONSE_BYTES,
+			)
+			.await;
+			return;
+		}
+		if expected > max_bytes {
+			let _ = write_frame(
+				writer,
+				&Response::err(ErrorCode::TooLarge, "Attachment exceeds allowed size limit"),
+				MAX_RESPONSE_BYTES,
+			)
+			.await;
+			return;
+		}
+		if !session_rx.borrow().allows(generation, account_id, channel) {
+			let _ = write_frame(
+				writer,
+				&Response::err(
+					ErrorCode::AccountChanged,
+					"Session or allowlist changed before streaming attachment",
+				),
+				MAX_RESPONSE_BYTES,
+			)
+			.await;
+			return;
+		}
+		break (response, expected, AttachmentItem::from_model(&attachment));
+	};
+
+	let header = Response::ok(ResponseData::DownloadAttachment(DownloadAttachmentResult {
+		account_id: account_id.to_string(),
+		channel_id: channel.to_string(),
+		message_id: message_id.to_string(),
+		attachment_id: attachment_id.to_string(),
+		filename: meta.filename,
+		content_type: meta.content_type,
+		size: expected,
+		width: meta.width,
+		height: meta.height,
+		is_image: meta.is_image,
+		is_video: meta.is_video,
+		is_audio: meta.is_audio,
+		spoiler: meta.spoiler,
+		saved_path: None,
+	}));
+	if write_frame(writer, &header, MAX_RESPONSE_BYTES)
+		.await
+		.is_err()
+	{
+		return;
+	}
+
+	let mut received = 0u64;
+	let mut body = std::pin::pin!(response.bytes_stream());
+	loop {
+		let next = tokio::select! {
+			biased;
+			_ = read_peer_eof(reader) => return,
+			_ = wait_session_revoked(session_rx, generation, account_id, channel) => return,
+			_ = tokio::time::sleep(DOWNLOAD_IDLE_TIMEOUT) => return,
+			chunk = futures_util::StreamExt::next(&mut body) => chunk,
+		};
+		match next {
+			Some(Ok(bytes)) => {
+				if bytes.is_empty() {
+					continue;
+				}
+				let Some(next_total) = received.checked_add(bytes.len() as u64) else {
+					return;
+				};
+				if next_total > expected || next_total > max_bytes {
+					return;
+				}
+				for slice in bytes.chunks(MAX_ATTACHMENT_CHUNK_BYTES) {
+					if write_binary_chunk(writer, slice).await.is_err() {
+						return;
+					}
+				}
+				received = next_total;
+			}
+			Some(Err(_)) => return,
+			None => break,
+		}
+	}
+
+	// Only emit EOF when exact byte count matches; partial transfers drop without EOF so
+	// the CLI discards its temporary file.
+	if received == expected {
+		let _ = write_binary_eof(writer).await;
+	}
+}
+
 fn bind_and_spawn(
 	runtime: &Handle,
 	endpoint: Endpoint,
@@ -1829,6 +2276,7 @@ fn bind_and_spawn(
 	let _guard = runtime.enter();
 	let mut listener = Listener::bind(&endpoint)?;
 	let permits = Arc::new(Semaphore::new(MAX_CLIENTS));
+	let download_permits = Arc::new(Semaphore::new(MAX_AGENT_DOWNLOADS));
 	let task = runtime.spawn(async move {
 		loop {
 			let Ok(stream) = listener.accept().await else {
@@ -1841,9 +2289,10 @@ fn bind_and_spawn(
 			let req_tx = req_tx.clone();
 			let session_rx = session_rx.clone();
 			let wake = wake.clone();
+			let download_permits = download_permits.clone();
 			tokio::spawn(async move {
 				let _permit = permit;
-				handle_client(stream, req_tx, session_rx, wake).await;
+				handle_client(stream, req_tx, session_rx, wake, download_permits).await;
 			});
 		}
 	});
@@ -1858,8 +2307,9 @@ async fn read_peer_eof<R: AsyncReadExt + Unpin>(reader: &mut R) {
 async fn handle_client(
 	stream: Stream,
 	req_tx: mpsc::Sender<UiRequest>,
-	session_rx: watch::Receiver<SessionSnapshot>,
+	mut session_rx: watch::Receiver<SessionSnapshot>,
 	wake: egui::Context,
+	download_permits: Arc<Semaphore>,
 ) {
 	let (mut reader, mut writer) = tokio::io::split(stream);
 	let frame = match tokio::time::timeout(
@@ -1893,7 +2343,81 @@ async fn handle_client(
 		return;
 	}
 
+	if let Method::DownloadAttachment(params) = request.method {
+		let Ok(_download_permit) = download_permits.try_acquire_owned() else {
+			let _ = write_frame(
+				&mut writer,
+				&Response::err(ErrorCode::Busy, "Too many attachment downloads in progress"),
+				MAX_RESPONSE_BYTES,
+			)
+			.await;
+			return;
+		};
+		let (tx, rx) = oneshot::channel();
+		if req_tx
+			.try_send(UiRequest::DownloadAttachment { params, reply: tx })
+			.is_err()
+		{
+			let _ = write_frame(
+				&mut writer,
+				&Response::err(ErrorCode::Busy, "Serein IPC queue is full"),
+				MAX_RESPONSE_BYTES,
+			)
+			.await;
+			return;
+		}
+		wake.request_repaint();
+		match tokio::time::timeout(Duration::from_secs(5), rx).await {
+			Ok(Ok(DownloadDispatch::Immediate(resp))) => {
+				let _ = write_frame(&mut writer, &resp, MAX_RESPONSE_BYTES).await;
+			}
+			Ok(Ok(DownloadDispatch::Stream {
+				account_id,
+				generation,
+				channel,
+				message_id,
+				attachment_id,
+				max_bytes,
+				cached,
+				api,
+			})) => {
+				stream_attachment_download(
+					&mut reader,
+					&mut writer,
+					&mut session_rx,
+					account_id,
+					generation,
+					channel,
+					message_id,
+					attachment_id,
+					max_bytes,
+					cached,
+					api,
+				)
+				.await;
+			}
+			Ok(Err(_)) => {
+				let _ = write_frame(
+					&mut writer,
+					&Response::err(ErrorCode::Cancelled, "Request cancelled"),
+					MAX_RESPONSE_BYTES,
+				)
+				.await;
+			}
+			Err(_) => {
+				let _ = write_frame(
+					&mut writer,
+					&Response::err(ErrorCode::Timeout, "Timed out waiting for Serein UI"),
+					MAX_RESPONSE_BYTES,
+				)
+				.await;
+			}
+		}
+		return;
+	}
+
 	let response = match request.method {
+		Method::DownloadAttachment(_) => unreachable!(),
 		Method::Status => {
 			let (tx, rx) = oneshot::channel();
 			send_ui(&req_tx, &wake, UiRequest::Status { reply: tx }, rx).await
@@ -3223,5 +3747,140 @@ mod tests {
 		messaging.agent_staged_drafts.push(oversized);
 		controller.on_connection_stopped(&mut messaging);
 		assert!(messaging.agent_staged_drafts.is_empty());
+	}
+
+	#[test]
+	fn download_attachment_enforces_allowlist_size_and_url_bounds() {
+		let mut state = test_support::demo_state();
+		state.auth = AuthState::Authenticated;
+		state.demo = true;
+		let channel_id = state
+			.channels
+			.iter()
+			.find(|c| c.supports_text() && state.can_read_history(c.id))
+			.unwrap()
+			.id;
+		state.selected = Some(channel_id);
+		let message_id = Id(901_001);
+		let attachment_id = Id(902_002);
+		let api = Arc::new(
+			DiscordApi::new(Arc::new(
+				client_core::auth::SessionSecret::from_owner_input("SYNTHETIC_AGENT_TOKEN".into())
+					.unwrap(),
+			))
+			.unwrap(),
+		);
+		let make_attachment = |size: u64, url: &str| model::Attachment {
+			id: attachment_id,
+			filename: "preview.png".into(),
+			description: None,
+			content_type: Some("image/png".into()),
+			size,
+			media: model::EmbedMedia {
+				url: Some(url.into()),
+				proxy_url: None,
+				width: 64,
+				height: 64,
+				..Default::default()
+			},
+			spoiler: false,
+			duration_ms: None,
+			waveform: Vec::new(),
+		};
+		let valid_url = format!(
+			"https://cdn.discordapp.com/attachments/{}/{}/preview.png?ex=1&is=2&hm=3",
+			channel_id.0, attachment_id.0
+		);
+		let params = DownloadAttachmentParams {
+			channel: channel_id.to_string(),
+			message_id: message_id.to_string(),
+			attachment_id: attachment_id.to_string(),
+			max_bytes: Some(1024),
+		};
+
+		// Missing connection/api must return NotConnected.
+		let DownloadDispatch::Immediate(not_conn) =
+			handle_download_attachment(&state, &BTreeSet::from([channel_id]), None, &params)
+		else {
+			panic!("expected Immediate NotConnected");
+		};
+		assert_eq!(not_conn.error.unwrap().code, ErrorCode::NotConnected);
+
+		// Excluded channel must return NotAllowed.
+		let DownloadDispatch::Immediate(denied) =
+			handle_download_attachment(&state, &BTreeSet::new(), Some(api.clone()), &params)
+		else {
+			panic!("expected Immediate NotAllowed");
+		};
+		assert_eq!(denied.error.unwrap().code, ErrorCode::NotAllowed);
+
+		// Cached attachment exceeding max_bytes must return TooLarge.
+		let too_big_id = Id(901_001);
+		let mut too_big = sample_message(too_big_id.0, channel_id.0, 10, None);
+		too_big.attachments = vec![make_attachment(2048, &valid_url)];
+		let _ = state.timeline.insert(too_big, true, false);
+		let too_big_params = DownloadAttachmentParams {
+			message_id: too_big_id.to_string(),
+			..params.clone()
+		};
+		let DownloadDispatch::Immediate(too_large) = handle_download_attachment(
+			&state,
+			&BTreeSet::from([channel_id]),
+			Some(api.clone()),
+			&too_big_params,
+		) else {
+			panic!("expected Immediate TooLarge");
+		};
+		assert_eq!(too_large.error.unwrap().code, ErrorCode::TooLarge);
+
+		// Cached attachment with a non-CDN URL must return Forbidden.
+		let bad_url_id = Id(901_002);
+		let mut bad_url_msg = sample_message(bad_url_id.0, channel_id.0, 10, None);
+		bad_url_msg.attachments = vec![make_attachment(512, "https://evil.example/payload.png")];
+		let _ = state.timeline.insert(bad_url_msg, true, false);
+		let bad_url_params = DownloadAttachmentParams {
+			message_id: bad_url_id.to_string(),
+			..params.clone()
+		};
+		let DownloadDispatch::Immediate(forbidden) = handle_download_attachment(
+			&state,
+			&BTreeSet::from([channel_id]),
+			Some(api.clone()),
+			&bad_url_params,
+		) else {
+			panic!("expected Immediate Forbidden");
+		};
+		assert_eq!(forbidden.error.unwrap().code, ErrorCode::Forbidden);
+
+		// Valid cached attachment dispatches a Stream with bounded max_bytes.
+		let good_id = Id(901_003);
+		let mut good_msg = sample_message(good_id.0, channel_id.0, 10, None);
+		good_msg.attachments = vec![make_attachment(512, &valid_url)];
+		let _ = state.timeline.insert(good_msg, true, false);
+		let good_params = DownloadAttachmentParams {
+			message_id: good_id.to_string(),
+			..params
+		};
+		let DownloadDispatch::Stream {
+			channel,
+			message_id: mid,
+			attachment_id: aid,
+			max_bytes,
+			cached,
+			..
+		} = handle_download_attachment(
+			&state,
+			&BTreeSet::from([channel_id]),
+			Some(api),
+			&good_params,
+		)
+		else {
+			panic!("expected Stream dispatch");
+		};
+		assert_eq!(
+			(channel, mid, aid, max_bytes),
+			(channel_id, good_id, attachment_id, 1024)
+		);
+		assert!(cached.is_some());
 	}
 }
