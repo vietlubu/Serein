@@ -69,12 +69,19 @@ mod tests {
 		assert!(loaded_prefs.agent_control_enabled);
 		assert!(loaded_prefs.agent_control_auto_send);
 
+		let legacy_allowlist: AgentControlPreferences =
+			serde_json::from_str(r#"{"allowed_channels":["101"]}"#).unwrap();
+		assert!(!legacy_allowlist.allow_all);
+		assert!(legacy_allowlist.allows_direct(Id(101)));
+
 		let mut prefs = AgentControlPreferences::default();
 		assert_eq!(prefs.set(Id(101), true), PreferenceEdit::Changed);
 		assert_eq!(prefs.set(Id(202), true), PreferenceEdit::Changed);
+		assert!(prefs.set_allow_all(true));
 		store.save_agent_control_preferences(Id(1), &prefs).unwrap();
 		store.save_agent_control_preferences(Id(2), &prefs).unwrap();
 		assert_eq!(store.agent_control_preferences(Id(1)).unwrap(), prefs);
+		assert!(store.agent_control_preferences(Id(1)).unwrap().allow_all);
 		assert_eq!(
 			store.agent_control_preferences(Id(3)).unwrap(),
 			AgentControlPreferences::default()

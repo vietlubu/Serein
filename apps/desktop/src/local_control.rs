@@ -26,7 +26,7 @@ use eframe::egui;
 use model::{Freshness, Id, Message};
 use platform::local_control::{Listener, Stream};
 use std::{
-	collections::BTreeSet,
+	collections::{BTreeMap, BTreeSet},
 	sync::Arc,
 	time::{Duration, Instant},
 };
@@ -45,6 +45,8 @@ const REQUEST_READ_TIMEOUT: Duration = Duration::from_secs(5);
 const POST_CONFIRM_SEND_TIMEOUT: Duration = Duration::from_secs(30);
 const MAX_IN_FLIGHT_SENDS: usize = 8;
 const MAX_STAGED_THREAD_CREATES: usize = 4;
+const MAX_WAIT_EVENTS: usize = 128;
+const MAX_WAIT_TARGETS: usize = 4_096;
 const RESPONSE_BUDGET_SLACK: usize = 8 * 1024;
 const PREVIEW_MAX_BYTES: usize = 200;
 const FORWARD_PREVIEW_MAX_BYTES: usize = 500;
@@ -65,19 +67,57 @@ pub struct PumpOutput {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct AllowPolicy {
+	allow_all: bool,
+	allowed_channels: BTreeSet<Id>,
+}
+
+impl AllowPolicy {
+	fn from_preferences(prefs: &model::AgentControlPreferences) -> Self {
+		Self {
+			allow_all: prefs.allow_all,
+			allowed_channels: prefs.allowed_channels.iter().copied().collect(),
+		}
+	}
+
+	fn thread_parent(state: &State, channel_id: Id) -> Option<Id> {
+		let channel = state.channel(channel_id)?;
+		if !channel.is_thread() {
+			return None;
+		}
+		let parent_id = channel.parent_id?;
+		state
+			.channel(parent_id)
+			.filter(|parent| parent.guild == channel.guild && parent.can_host_threads())
+			.map(|parent| parent.id)
+	}
+
+	fn allows(&self, state: &State, channel_id: Id) -> bool {
+		channel_id.0 != 0
+			&& (self.allow_all
+				|| self.allowed_channels.contains(&channel_id)
+				|| Self::thread_parent(state, channel_id)
+					.is_some_and(|parent| self.allowed_channels.contains(&parent)))
+	}
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 struct SessionSnapshot {
 	enabled: bool,
 	generation: u64,
 	account_id: Option<Id>,
+	allow_all: bool,
 	allowed_channels: Arc<BTreeSet<Id>>,
 }
 
 impl SessionSnapshot {
-	fn allows(&self, generation: u64, account_id: Id, channel: Id) -> bool {
+	fn allows(&self, generation: u64, account_id: Id, channel: Id, parent: Option<Id>) -> bool {
 		self.enabled
 			&& self.generation == generation
 			&& self.account_id == Some(account_id)
-			&& self.allowed_channels.contains(&channel)
+			&& (self.allow_all
+				|| self.allowed_channels.contains(&channel)
+				|| parent.is_some_and(|p| self.allowed_channels.contains(&p)))
 	}
 }
 
@@ -137,6 +177,7 @@ enum MessagesDispatch {
 		account_id: Id,
 		generation: u64,
 		channel: Id,
+		parent: Option<Id>,
 		known_last_message: Option<Id>,
 		api: Arc<DiscordApi>,
 	},
@@ -162,6 +203,7 @@ enum DownloadDispatch {
 		account_id: Id,
 		generation: u64,
 		channel: Id,
+		parent: Option<Id>,
 		message_id: Id,
 		attachment_id: Id,
 		max_bytes: u64,
@@ -175,7 +217,10 @@ enum WaitDispatch {
 	Stream {
 		account_id: Id,
 		generation: u64,
-		targets: BTreeSet<Id>,
+		targets: BTreeMap<Id, Option<Id>>,
+		watched_parents: BTreeSet<Id>,
+		watch_all: bool,
+		single_scope: bool,
 		after: Option<Id>,
 		mentions_only: bool,
 		timeout: Duration,
@@ -373,18 +418,20 @@ impl Controller {
 		&self,
 		generation: u64,
 		account_id: Option<Id>,
-		allowed_set: &BTreeSet<Id>,
+		allowed: &AllowPolicy,
 	) {
 		let next_snapshot = SessionSnapshot {
 			enabled: self.enabled && self.listener.is_some(),
 			generation,
 			account_id,
-			allowed_channels: Arc::new(allowed_set.clone()),
+			allow_all: allowed.allow_all,
+			allowed_channels: Arc::new(allowed.allowed_channels.clone()),
 		};
 		self.session_tx.send_if_modified(|current| {
 			if current.enabled == next_snapshot.enabled
 				&& current.generation == next_snapshot.generation
 				&& current.account_id == next_snapshot.account_id
+				&& current.allow_all == next_snapshot.allow_all
 				&& *current.allowed_channels == *next_snapshot.allowed_channels
 			{
 				false
@@ -407,12 +454,7 @@ impl Controller {
 		tray_window: &tray_window::State,
 	) -> PumpOutput {
 		let mut output = PumpOutput::default();
-		let mut allowed_set: BTreeSet<Id> = messaging
-			.agent_control_preferences
-			.allowed_channels
-			.iter()
-			.copied()
-			.collect();
+		let allowed = AllowPolicy::from_preferences(&messaging.agent_control_preferences);
 		let account_id = state.user.as_ref().map(|user| user.id);
 		self.auto_send = messaging.agent_control_auto_send;
 
@@ -453,12 +495,26 @@ impl Controller {
 			.or_else(|| self.storage_error.map(str::to_owned))
 			.unwrap_or_default();
 
+		// Keep Gateway guild subscriptions aligned with watched conversations (bounded).
+		if let Some(conn) = connection {
+			let watched =
+				compute_watched_guilds(self.enabled && self.listener.is_some(), state, &allowed);
+			conn.agent_watched_guilds.send_if_modified(|current| {
+				if *current == watched {
+					false
+				} else {
+					*current = watched;
+					true
+				}
+			});
+		}
+
 		// Publish updated session snapshot to background wait/messages tasks.
-		self.publish_session_snapshot(state.generation, account_id, &allowed_set);
+		self.publish_session_snapshot(state.generation, account_id, &allowed);
 
 		// Prune, revalidate, and act on staged agent drafts.
 		if let Some(cmd) =
-			self.step_staged_drafts(runtime, ctx, state, messaging, connection, &allowed_set)
+			self.step_staged_drafts(runtime, ctx, state, messaging, connection, &allowed)
 		{
 			output.commands.push(cmd);
 		}
@@ -468,7 +524,6 @@ impl Controller {
 		self.step_in_flight_sends(now, ctx, state);
 
 		// Drain incoming IPC requests (bounded per frame).
-		let before_allowed = allowed_set.len();
 		for _ in 0..REQUEST_QUEUE {
 			let Ok(request) = self.req_rx.try_recv() else {
 				break;
@@ -481,14 +536,11 @@ impl Controller {
 				messaging,
 				connection,
 				tray_window,
-				&mut allowed_set,
+				&allowed,
 				&mut output.alerts,
 			) {
 				output.commands.push(cmd);
 			}
-		}
-		if allowed_set.len() != before_allowed {
-			self.publish_session_snapshot(state.generation, account_id, &allowed_set);
 		}
 
 		output
@@ -539,7 +591,7 @@ impl Controller {
 		state: &mut State,
 		messaging: &mut ui::MessagingUi,
 		connection: Option<&Connection>,
-		allowed: &BTreeSet<Id>,
+		allowed: &AllowPolicy,
 	) -> Option<Command> {
 		if !self.enabled || state.auth != AuthState::Authenticated {
 			messaging.agent_staged_drafts.clear();
@@ -550,13 +602,13 @@ impl Controller {
 		messaging.agent_staged_drafts.retain(|draft| {
 			let source_allowed = match &draft.kind {
 				ui::agent_control::AgentDraftKind::Forward { source_channel, .. } => {
-					allowed.contains(source_channel)
+					allowed.allows(state, *source_channel)
 				}
 				_ => true,
 			};
 			draft.generation == state.generation
 				&& current_account == Some(draft.account)
-				&& allowed.contains(&draft.channel)
+				&& allowed.allows(state, draft.channel)
 				&& source_allowed
 		});
 
@@ -614,7 +666,7 @@ impl Controller {
 					.iter()
 					.position(|draft| draft.id == id)?;
 				let channel = messaging.agent_staged_drafts[index].channel;
-				if !allowed.contains(&channel) {
+				if !allowed.allows(state, channel) {
 					messaging.agent_staged_drafts.remove(index);
 					return None;
 				}
@@ -645,7 +697,7 @@ impl Controller {
 						..
 					} => {
 						let (source_channel, message_id) = (*source_channel, *message_id);
-						if !allowed.contains(&source_channel) {
+						if !allowed.allows(state, source_channel) {
 							messaging.agent_staged_drafts.remove(index);
 							return None;
 						}
@@ -784,7 +836,51 @@ impl Controller {
 			ctx.request_repaint_after(Duration::from_millis(500));
 		}
 	}
+}
 
+fn compute_watched_guilds(enabled: bool, state: &State, allowed: &AllowPolicy) -> BTreeSet<Id> {
+	let mut guilds = BTreeSet::new();
+	if !enabled || state.auth != AuthState::Authenticated {
+		return guilds;
+	}
+	for &channel_id in &allowed.allowed_channels {
+		if guilds.len() >= discord_gateway::MAX_WATCHED_GUILDS {
+			break;
+		}
+		if let Some(channel) = state.channel(channel_id)
+			&& state.can_view(channel_id)
+			&& let Some(guild) = channel.guild
+		{
+			guilds.insert(guild);
+		}
+	}
+	if allowed.allow_all {
+		if guilds.len() < discord_gateway::MAX_WATCHED_GUILDS
+			&& let Some(selected) = state.selected
+			&& let Some(channel) = state.channel(selected)
+			&& state.can_view(selected)
+			&& let Some(guild) = channel.guild
+		{
+			guilds.insert(guild);
+		}
+		for guild in &state.guilds {
+			if guilds.len() >= discord_gateway::MAX_WATCHED_GUILDS {
+				break;
+			}
+			let has_viewable = state.channels.iter().any(|c| {
+				c.guild == Some(guild.id)
+					&& (c.supports_text() || c.is_forum_like())
+					&& state.can_view(c.id)
+			});
+			if has_viewable {
+				guilds.insert(guild.id);
+			}
+		}
+	}
+	guilds
+}
+
+impl Controller {
 	#[allow(clippy::too_many_arguments)]
 	fn handle_ui_request(
 		&mut self,
@@ -795,7 +891,7 @@ impl Controller {
 		messaging: &mut ui::MessagingUi,
 		connection: Option<&Connection>,
 		tray_window: &tray_window::State,
-		allowed: &mut BTreeSet<Id>,
+		allowed: &AllowPolicy,
 		alerts: &mut Vec<DraftAlert>,
 	) -> Option<Command> {
 		match request {
@@ -806,7 +902,17 @@ impl Controller {
 					id: user.id.to_string(),
 					name: user.name.clone(),
 				});
-				let allowed_count = if authenticated { allowed.len() } else { 0 };
+				let allowed_count = if authenticated {
+					state
+						.channels
+						.iter()
+						.filter(|c| {
+							c.supports_text() && state.can_view(c.id) && allowed.allows(state, c.id)
+						})
+						.count()
+				} else {
+					0
+				};
 				let staged_count = messaging.agent_staged_drafts.len();
 				let _ = reply.send(Response::ok(ResponseData::Status(StatusResult {
 					protocol_version: agent_ipc::PROTOCOL_VERSION,
@@ -815,6 +921,7 @@ impl Controller {
 					demo: state.demo,
 					account,
 					allowed_channel_count: allowed_count,
+					allow_all: authenticated && allowed.allow_all,
 					socket: self.endpoint_label.clone(),
 					pending_send_confirmation: staged_count > 0,
 					staged_draft_count: staged_count,
@@ -855,7 +962,7 @@ impl Controller {
 					));
 					return None;
 				};
-				if !allowed.contains(&channel_id) || !state.can_view(channel_id) {
+				if !allowed.allows(state, channel_id) || !state.can_view(channel_id) {
 					let _ = reply.send(Response::err(
 						ErrorCode::NotAllowed,
 						"Conversation is not allowed for local tools",
@@ -985,9 +1092,9 @@ impl Controller {
 					));
 					return None;
 				};
-				if !allowed.contains(&from_channel)
+				if !allowed.allows(state, from_channel)
 					|| !state.can_read_history(from_channel)
-					|| !allowed.contains(&to_channel)
+					|| !allowed.allows(state, to_channel)
 					|| !state.can_view(to_channel)
 				{
 					let _ = reply.send(Response::err(
@@ -1126,13 +1233,9 @@ impl Controller {
 				{
 					let thread_id = thread.id;
 					state.register_external_thread(thread, permissions);
-					if messaging.agent_control_preferences.set(thread_id, true)
-						== model::PreferenceEdit::Changed
-					{
-						messaging.agent_control_preferences_changed = true;
-						allowed.insert(thread_id);
-					}
-					messaging.agent_control_preferences.allows(thread_id)
+					// Threads inherit access from their allowed parent channel or allow_all;
+					// avoid consuming extra allowlist slots.
+					allowed.allows(state, thread_id)
 				} else {
 					false
 				};
@@ -1176,7 +1279,7 @@ impl Controller {
 		messaging: &mut ui::MessagingUi,
 		api: Option<Arc<DiscordApi>>,
 		tray_window: &tray_window::State,
-		allowed: &BTreeSet<Id>,
+		allowed: &AllowPolicy,
 		alerts: &mut Vec<DraftAlert>,
 	) {
 		if state.auth != AuthState::Authenticated {
@@ -1200,7 +1303,7 @@ impl Controller {
 			)));
 			return;
 		};
-		if !allowed.contains(&channel_id) || !state.can_view(channel_id) {
+		if !allowed.allows(state, channel_id) || !state.can_view(channel_id) {
 			let _ = reply.send(CreateThreadDispatch::Immediate(Response::err(
 				ErrorCode::NotAllowed,
 				"Conversation is not allowed for local tools",
@@ -1454,7 +1557,7 @@ fn guild_name_of(state: &State, guild: Option<Id>) -> Option<String> {
 		.map(|g| g.name.clone())
 }
 
-fn handle_channels(state: &State, allowed: &BTreeSet<Id>, params: &ChannelsParams) -> Response {
+fn handle_channels(state: &State, allowed: &AllowPolicy, params: &ChannelsParams) -> Response {
 	if state.auth != AuthState::Authenticated {
 		return Response::err(ErrorCode::NotAuthenticated, "Sign in to Serein first");
 	}
@@ -1472,7 +1575,9 @@ fn handle_channels(state: &State, allowed: &BTreeSet<Id>, params: &ChannelsParam
 	let mut channels = Vec::new();
 	let mut truncated = false;
 	for channel in &state.channels {
-		if !allowed.contains(&channel.id) || !channel.supports_text() || !state.can_view(channel.id)
+		if !allowed.allows(state, channel.id)
+			|| !channel.supports_text()
+			|| !state.can_view(channel.id)
 		{
 			continue;
 		}
@@ -1524,7 +1629,7 @@ fn handle_channels(state: &State, allowed: &BTreeSet<Id>, params: &ChannelsParam
 	}))
 }
 
-fn handle_inbox(state: &State, allowed: &BTreeSet<Id>, params: &InboxParams) -> Response {
+fn handle_inbox(state: &State, allowed: &AllowPolicy, params: &InboxParams) -> Response {
 	if state.auth != AuthState::Authenticated {
 		return Response::err(ErrorCode::NotAuthenticated, "Sign in to Serein first");
 	}
@@ -1536,7 +1641,7 @@ fn handle_inbox(state: &State, allowed: &BTreeSet<Id>, params: &InboxParams) -> 
 		.channels
 		.iter()
 		.filter(|channel| {
-			allowed.contains(&channel.id)
+			allowed.allows(state, channel.id)
 				&& state
 					.inbox_row_eligible(client_core::notifications::InboxFilter::Unread, channel.id)
 		})
@@ -1582,7 +1687,7 @@ fn handle_inbox(state: &State, allowed: &BTreeSet<Id>, params: &InboxParams) -> 
 
 fn handle_messages(
 	state: &State,
-	allowed: &BTreeSet<Id>,
+	allowed: &AllowPolicy,
 	connection: Option<&Connection>,
 	params: &MessagesParams,
 ) -> MessagesDispatch {
@@ -1604,7 +1709,22 @@ fn handle_messages(
 			"Invalid channel ID",
 		));
 	};
-	if !allowed.contains(&channel_id) || !state.can_read_history(channel_id) {
+	if !allowed.allows(state, channel_id) {
+		return MessagesDispatch::Immediate(Response::err(
+			ErrorCode::NotAllowed,
+			"Conversation is not allowed for local tools",
+		));
+	}
+	if !state
+		.channel(channel_id)
+		.is_some_and(model::Channel::supports_text)
+	{
+		return MessagesDispatch::Immediate(Response::err(
+			ErrorCode::Forbidden,
+			"This conversation does not support direct messages; read its threads instead",
+		));
+	}
+	if !state.can_read_history(channel_id) {
 		return MessagesDispatch::Immediate(Response::err(
 			ErrorCode::NotAllowed,
 			"Conversation is not allowed for local tools",
@@ -1614,6 +1734,7 @@ fn handle_messages(
 	let after = params.after.as_deref().and_then(parse_snowflake);
 	let limit = params.limit.unwrap_or(DEFAULT_MESSAGES_LIMIT);
 	let known_last_message = state.channel(channel_id).and_then(|c| c.last_message);
+	let parent = AllowPolicy::thread_parent(state, channel_id);
 
 	// Serve directly from fresh active timeline (0 REST) when it covers the requested window.
 	let active_fresh = state.selected == Some(channel_id)
@@ -1687,14 +1808,120 @@ fn handle_messages(
 		account_id,
 		generation: state.generation,
 		channel: channel_id,
+		parent,
 		known_last_message,
 		api,
 	}
 }
 
+struct WaitScope {
+	targets: BTreeMap<Id, Option<Id>>,
+	watched_parents: BTreeSet<Id>,
+	watch_all: bool,
+	single_scope: bool,
+}
+
+fn resolve_wait_targets(
+	state: &State,
+	allowed: &AllowPolicy,
+	channels: &[String],
+) -> Result<WaitScope, (ErrorCode, &'static str)> {
+	let mut targets = BTreeMap::new();
+	let mut watched_parents = BTreeSet::new();
+	let watch_all;
+	let single_scope;
+	if channels.is_empty() {
+		for ch in &state.channels {
+			if ch.supports_text()
+				&& allowed.allows(state, ch.id)
+				&& state.can_read_history(ch.id)
+				&& (targets.len() < MAX_WAIT_TARGETS || targets.contains_key(&ch.id))
+			{
+				targets.insert(ch.id, AllowPolicy::thread_parent(state, ch.id));
+			}
+		}
+		watch_all = allowed.allow_all;
+		if !watch_all {
+			for &id in &allowed.allowed_channels {
+				if state
+					.channel(id)
+					.is_some_and(|c| c.can_host_threads() && state.can_view(id))
+				{
+					watched_parents.insert(id);
+				}
+			}
+		}
+		single_scope = targets.len() == 1 && watched_parents.len() <= 1 && !watch_all;
+		if targets.is_empty() && watched_parents.is_empty() && !watch_all {
+			return Err((
+				ErrorCode::NotAllowed,
+				"No allowed conversations are available to watch",
+			));
+		}
+	} else {
+		watch_all = false;
+		single_scope = channels.len() == 1;
+		for raw in channels {
+			let Some(channel_id) = parse_snowflake(raw) else {
+				return Err((ErrorCode::InvalidRequest, "Invalid channel ID in wait"));
+			};
+			if !allowed.allows(state, channel_id) {
+				return Err((
+					ErrorCode::NotAllowed,
+					"Conversation is not allowed for local tools",
+				));
+			}
+			let Some(ch) = state.channel(channel_id) else {
+				return Err((
+					ErrorCode::NotAllowed,
+					"Conversation is not allowed for local tools",
+				));
+			};
+			let readable_text = ch.supports_text() && state.can_read_history(channel_id);
+			let viewable_forum = ch.is_forum_like() && state.can_view(channel_id);
+			if !readable_text && !viewable_forum {
+				return Err((
+					ErrorCode::NotAllowed,
+					"Conversation is not allowed for local tools",
+				));
+			}
+			if readable_text
+				&& (targets.len() < MAX_WAIT_TARGETS || targets.contains_key(&channel_id))
+			{
+				targets.insert(channel_id, AllowPolicy::thread_parent(state, channel_id));
+			}
+			if ch.can_host_threads() {
+				watched_parents.insert(channel_id);
+				for t in &state.channels {
+					if t.is_thread()
+						&& t.parent_id == Some(channel_id)
+						&& t.guild == ch.guild
+						&& state.can_read_history(t.id)
+						&& (targets.len() < MAX_WAIT_TARGETS || targets.contains_key(&t.id))
+					{
+						targets.insert(t.id, Some(channel_id));
+					}
+				}
+			}
+		}
+		if targets.is_empty() && watched_parents.is_empty() {
+			return Err((
+				ErrorCode::NotAllowed,
+				"No allowed conversations are available to watch",
+			));
+		}
+	}
+	Ok(WaitScope {
+		targets,
+		watched_parents,
+		watch_all,
+		single_scope,
+	})
+}
+
 fn handle_wait(
 	state: &State,
-	allowed: &BTreeSet<Id>,
+	allowed: &AllowPolicy,
 	connection: Option<&Connection>,
 	params: &WaitParams,
 ) -> WaitDispatch {
@@ -1717,54 +1944,38 @@ fn handle_wait(
 		));
 	};
 	let after = params.after.as_deref().and_then(parse_snowflake);
-	let mut targets = BTreeSet::new();
-	if params.channels.is_empty() {
-		for &channel_id in allowed {
-			if state.can_read_history(channel_id) {
-				targets.insert(channel_id);
-			}
-		}
-		if targets.is_empty() {
-			return WaitDispatch::Immediate(Response::err(
-				ErrorCode::NotAllowed,
-				"No allowed conversations are available to watch",
-			));
-		}
-	} else {
-		for raw in &params.channels {
-			let Some(channel_id) = parse_snowflake(raw) else {
-				return WaitDispatch::Immediate(Response::err(
-					ErrorCode::InvalidRequest,
-					"Invalid channel ID in wait",
-				));
-			};
-			if !allowed.contains(&channel_id) || !state.can_read_history(channel_id) {
-				return WaitDispatch::Immediate(Response::err(
-					ErrorCode::NotAllowed,
-					"Conversation is not allowed for local tools",
-				));
-			}
-			targets.insert(channel_id);
-		}
-	}
+	let WaitScope {
+		targets,
+		watched_parents,
+		watch_all,
+		single_scope,
+	} = match resolve_wait_targets(state, allowed, &params.channels) {
+		Ok(scope) => scope,
+		Err((code, message)) => return WaitDispatch::Immediate(Response::err(code, message)),
+	};
 
 	let mut catch_up_passive = Vec::new();
 	if let Some(after_id) = after
 		&& !params.mentions_only
 	{
-		for &channel_id in &targets {
+		for &channel_id in targets.keys() {
 			if let Some(last) = state.channel(channel_id).and_then(|c| c.last_message)
 				&& last > after_id
 			{
 				catch_up_passive.push((channel_id, last));
 			}
 		}
+		catch_up_passive.sort_unstable_by_key(|&(ch, last)| (last, ch));
+		catch_up_passive.truncate(MAX_WAIT_EVENTS);
 	}
 
 	WaitDispatch::Stream {
 		account_id,
 		generation: state.generation,
 		targets,
+		watched_parents,
+		watch_all,
+		single_scope,
 		after,
 		mentions_only: params.mentions_only,
 		timeout: Duration::from_millis(params.timeout_ms.unwrap_or(DEFAULT_WAIT_TIMEOUT_MS)),
@@ -1847,7 +2058,7 @@ fn build_messages_result(
 
 fn handle_download_attachment(
 	state: &State,
-	allowed: &BTreeSet<Id>,
+	allowed: &AllowPolicy,
 	api: Option<Arc<DiscordApi>>,
 	params: &DownloadAttachmentParams,
 ) -> DownloadDispatch {
@@ -1873,7 +2084,22 @@ fn handle_download_attachment(
 			"Invalid channel, message, or attachment ID",
 		));
 	};
-	if !allowed.contains(&channel_id) || !state.can_read_history(channel_id) {
+	if !allowed.allows(state, channel_id) {
+		return DownloadDispatch::Immediate(Response::err(
+			ErrorCode::NotAllowed,
+			"Conversation is not allowed for local tools",
+		));
+	}
+	if !state
+		.channel(channel_id)
+		.is_some_and(model::Channel::supports_text)
+	{
+		return DownloadDispatch::Immediate(Response::err(
+			ErrorCode::Forbidden,
+			"This conversation does not support direct messages; read its threads instead",
+		));
+	}
+	if !state.can_read_history(channel_id) {
 		return DownloadDispatch::Immediate(Response::err(
 			ErrorCode::NotAllowed,
 			"Conversation is not allowed for local tools",
@@ -1885,6 +2111,7 @@ fn handle_download_attachment(
 			"Sign in to Serein first",
 		));
 	};
+	let parent = AllowPolicy::thread_parent(state, channel_id);
 	let max_bytes = params
 		.max_bytes
 		.unwrap_or(MAX_AGENT_ATTACHMENT_BYTES)
@@ -1908,6 +2135,7 @@ fn handle_download_attachment(
 		account_id,
 		generation: state.generation,
 		channel: channel_id,
+		parent,
 		message_id,
 		attachment_id,
 		max_bytes,
@@ -1962,9 +2190,13 @@ async fn wait_session_revoked(
 	generation: u64,
 	account_id: Id,
 	channel: Id,
+	parent: Option<Id>,
 ) {
 	loop {
-		if !session_rx.borrow().allows(generation, account_id, channel) {
+		if !session_rx
+			.borrow()
+			.allows(generation, account_id, channel, parent)
+		{
 			return;
 		}
 		if session_rx.changed().await.is_err() {
@@ -1981,6 +2213,7 @@ async fn stream_attachment_download<R, W>(
 	account_id: Id,
 	generation: u64,
 	channel: Id,
+	parent: Option<Id>,
 	message_id: Id,
 	attachment_id: Id,
 	max_bytes: u64,
@@ -1990,7 +2223,10 @@ async fn stream_attachment_download<R, W>(
 	R: AsyncReadExt + Unpin,
 	W: AsyncWrite + Unpin,
 {
-	if !session_rx.borrow().allows(generation, account_id, channel) {
+	if !session_rx
+		.borrow()
+		.allows(generation, account_id, channel, parent)
+	{
 		let _ = write_frame(
 			writer,
 			&Response::err(
@@ -2009,7 +2245,7 @@ async fn stream_attachment_download<R, W>(
 			let fetched = tokio::select! {
 				res = fetch_attachment_from_api(&api, channel, message_id, attachment_id) => res,
 				_ = read_peer_eof(reader) => return,
-				_ = wait_session_revoked(session_rx, generation, account_id, channel) => {
+				_ = wait_session_revoked(session_rx, generation, account_id, channel, parent) => {
 					let _ = write_frame(
 						writer,
 						&Response::err(
@@ -2056,7 +2292,10 @@ async fn stream_attachment_download<R, W>(
 	};
 
 	let (response, expected, meta) = loop {
-		if !session_rx.borrow().allows(generation, account_id, channel) {
+		if !session_rx
+			.borrow()
+			.allows(generation, account_id, channel, parent)
+		{
 			let _ = write_frame(
 				writer,
 				&Response::err(
@@ -2081,7 +2320,7 @@ async fn stream_attachment_download<R, W>(
 		let sent = tokio::select! {
 			res = req.send() => res,
 			_ = read_peer_eof(reader) => return,
-			_ = wait_session_revoked(session_rx, generation, account_id, channel) => {
+			_ = wait_session_revoked(session_rx, generation, account_id, channel, parent) => {
 				let _ = write_frame(
 					writer,
 					&Response::err(
@@ -2116,7 +2355,7 @@ async fn stream_attachment_download<R, W>(
 			let refreshed = tokio::select! {
 				res = fetch_attachment_from_api(&api, channel, message_id, attachment_id) => res,
 				_ = read_peer_eof(reader) => return,
-				_ = wait_session_revoked(session_rx, generation, account_id, channel) => {
+				_ = wait_session_revoked(session_rx, generation, account_id, channel, parent) => {
 					let _ = write_frame(
 						writer,
 						&Response::err(
@@ -2188,7 +2427,10 @@ async fn stream_attachment_download<R, W>(
 			.await;
 			return;
 		}
-		if !session_rx.borrow().allows(generation, account_id, channel) {
+		if !session_rx
+			.borrow()
+			.allows(generation, account_id, channel, parent)
+		{
 			let _ = write_frame(
 				writer,
 				&Response::err(
@@ -2232,7 +2474,7 @@ async fn stream_attachment_download<R, W>(
 		let next = tokio::select! {
 			biased;
 			_ = read_peer_eof(reader) => return,
-			_ = wait_session_revoked(session_rx, generation, account_id, channel) => return,
+			_ = wait_session_revoked(session_rx, generation, account_id, channel, parent) => return,
 			_ = tokio::time::sleep(DOWNLOAD_IDLE_TIMEOUT) => return,
 			chunk = futures_util::StreamExt::next(&mut body) => chunk,
 		};
@@ -2375,6 +2617,7 @@ async fn handle_client(
 				account_id,
 				generation,
 				channel,
+				parent,
 				message_id,
 				attachment_id,
 				max_bytes,
@@ -2388,6 +2631,7 @@ async fn handle_client(
 					account_id,
 					generation,
 					channel,
+					parent,
 					message_id,
 					attachment_id,
 					max_bytes,
@@ -2454,6 +2698,7 @@ async fn handle_client(
 						account_id,
 						generation,
 						channel,
+						parent,
 						known_last_message,
 						api,
 					})) => {
@@ -2465,7 +2710,10 @@ async fn handle_client(
 							.await
 						{
 							Ok(messages) => {
-								if !session_rx.borrow().allows(generation, account_id, channel) {
+								if !session_rx
+									.borrow()
+									.allows(generation, account_id, channel, parent)
+								{
 									Response::err(
 										ErrorCode::AccountChanged,
 										"Session or allowlist changed while reading messages",
@@ -2518,6 +2766,9 @@ async fn handle_client(
 						account_id,
 						generation,
 						targets,
+						watched_parents,
+						watch_all,
+						single_scope,
 						after,
 						mentions_only,
 						timeout,
@@ -2530,6 +2781,9 @@ async fn handle_client(
 								account_id,
 								generation,
 								targets,
+								watched_parents,
+								watch_all,
+								single_scope,
 								after,
 								mentions_only,
 								timeout,
@@ -2698,7 +2952,10 @@ async fn send_ui(
 async fn run_wait_stream(
 	account_id: Id,
 	generation: u64,
-	targets: BTreeSet<Id>,
+	mut targets: BTreeMap<Id, Option<Id>>,
+	watched_parents: BTreeSet<Id>,
+	watch_all: bool,
+	single_scope: bool,
 	after: Option<Id>,
 	mentions_only: bool,
 	timeout: Duration,
@@ -2712,6 +2969,7 @@ async fn run_wait_stream(
 			account_id,
 			generation,
 			&targets,
+			single_scope,
 			after,
 			&catch_up_passive,
 			api.as_ref(),
@@ -2742,7 +3000,14 @@ async fn run_wait_stream(
 				if snapshot.generation != generation || snapshot.account_id != Some(account_id) {
 					return Response::err(ErrorCode::AccountChanged, "Signed-in account changed");
 				}
-				if targets.iter().any(|ch| !snapshot.allowed_channels.contains(ch)) {
+				if (watch_all && !snapshot.allow_all)
+					|| targets
+						.iter()
+						.any(|(&ch, &parent)| !snapshot.allows(generation, account_id, ch, parent))
+					|| watched_parents
+						.iter()
+						.any(|&parent| !snapshot.allows(generation, account_id, parent, None))
+				{
 					return Response::err(ErrorCode::NotAllowed, "Allowlist changed while waiting");
 				}
 			}
@@ -2751,10 +3016,36 @@ async fn run_wait_stream(
 					Ok(AgentLiveEvent::SessionEnded) => {
 						return Response::err(ErrorCode::NotConnected, "Discord session ended");
 					}
-					Ok(AgentLiveEvent::Message(message)) => {
-						if !targets.contains(&message.channel) {
-							continue;
+					Ok(AgentLiveEvent::ChannelsDiscovered(items)) => {
+						let snapshot = session_rx.borrow().clone();
+						if !snapshot.enabled {
+							return Response::err(ErrorCode::Disabled, "Local agent control was disabled");
 						}
+						if snapshot.generation != generation || snapshot.account_id != Some(account_id) {
+							return Response::err(ErrorCode::AccountChanged, "Signed-in account changed");
+						}
+						for item in items.iter() {
+							let matches_scope = match item.parent_id {
+								Some(parent) => watch_all || watched_parents.contains(&parent),
+								None => watch_all && item.is_dm,
+							};
+							if matches_scope
+								&& snapshot.allows(generation, account_id, item.id, item.parent_id)
+								&& (targets.len() < MAX_WAIT_TARGETS
+									|| targets.contains_key(&item.id))
+							{
+								targets.insert(item.id, item.parent_id);
+							}
+						}
+					}
+					Ok(AgentLiveEvent::Message(message)) => {
+						let parent = if let Some(&parent) = targets.get(&message.channel) {
+							parent
+						} else if watch_all {
+							None
+						} else {
+							continue;
+						};
 						if after.is_some_and(|cursor| message.id <= cursor) {
 							continue;
 						}
@@ -2764,7 +3055,7 @@ async fn run_wait_stream(
 						{
 							continue;
 						}
-						if !session_rx.borrow().allows(generation, account_id, message.channel) {
+						if !session_rx.borrow().allows(generation, account_id, message.channel, parent) {
 							return Response::err(ErrorCode::NotAllowed, "Allowlist changed while waiting");
 						}
 						return Response::ok(ResponseData::Wait(WaitResult {
@@ -2783,18 +3074,21 @@ async fn run_wait_stream(
 						if mentions_only {
 							continue;
 						}
-						let matching: Vec<(Id, Id)> = pairs
+						let mut matching: Vec<(Id, Id)> = pairs
 							.iter()
 							.copied()
 							.filter(|(ch, last)| {
-								targets.contains(ch) && after.is_none_or(|cursor| *last > cursor)
+								targets.contains_key(ch) && after.is_none_or(|cursor| *last > cursor)
 							})
 							.collect();
 						if !matching.is_empty() {
+							matching.sort_unstable_by_key(|&(ch, last)| (last, ch));
+							matching.truncate(MAX_WAIT_EVENTS);
 							return resolve_passive_updates(
 								account_id,
 								generation,
 								&targets,
+								single_scope,
 								after,
 								&matching,
 								api.as_ref(),
@@ -2815,38 +3109,57 @@ async fn run_wait_stream(
 	}
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn resolve_passive_updates(
 	account_id: Id,
 	generation: u64,
-	targets: &BTreeSet<Id>,
+	targets: &BTreeMap<Id, Option<Id>>,
+	single_scope: bool,
 	after: Option<Id>,
 	updates: &[(Id, Id)],
 	api: Option<&Arc<DiscordApi>>,
 	session_rx: &watch::Receiver<SessionSnapshot>,
 ) -> Response {
+	let budget = MAX_RESPONSE_BYTES.saturating_sub(RESPONSE_BUDGET_SLACK);
 	if updates.len() == 1
-		&& targets.len() == 1
+		&& single_scope
 		&& let Some(api) = api
 	{
 		let (channel, last) = updates[0];
-		if !session_rx.borrow().allows(generation, account_id, channel) {
+		let parent = targets.get(&channel).copied().flatten();
+		if !session_rx
+			.borrow()
+			.allows(generation, account_id, channel, parent)
+		{
 			return Response::err(ErrorCode::NotAllowed, "Allowlist changed while waiting");
 		}
 		if let Ok(mut messages) = api.fetch_channel_messages(channel, None, after, 20).await {
-			if !session_rx.borrow().allows(generation, account_id, channel) {
+			if !session_rx
+				.borrow()
+				.allows(generation, account_id, channel, parent)
+			{
 				return Response::err(ErrorCode::NotAllowed, "Allowlist changed while waiting");
 			}
 			messages.sort_by_key(|m| m.id);
-			let events: Vec<WaitEvent> = messages
+			let mut events = Vec::new();
+			let mut used = 0usize;
+			for m in messages
 				.into_iter()
 				.filter(|m| after.is_none_or(|cursor| m.id > cursor))
-				.map(|m| WaitEvent {
+			{
+				let event = WaitEvent {
 					channel_id: m.channel.to_string(),
 					message_id: m.id.to_string(),
 					kind: WaitEventKind::Message,
 					message: Some(MessageItem::from_model(&m)),
-				})
-				.collect();
+				};
+				let cost = serde_json::to_vec(&event).map_or(usize::MAX, |b| b.len() + 1);
+				if used.saturating_add(cost) > budget {
+					break;
+				}
+				used += cost;
+				events.push(event);
+			}
 			if !events.is_empty() {
 				let cursor = events.last().map(|e| e.message_id.clone());
 				return Response::ok(ResponseData::Wait(WaitResult {
@@ -2871,19 +3184,35 @@ async fn resolve_passive_updates(
 		}));
 	}
 
+	let mut ordered = updates.to_vec();
+	ordered.sort_unstable_by_key(|&(ch, last)| (last, ch));
 	let mut cursor: Option<Id> = after;
-	let mut wait_events = Vec::with_capacity(updates.len());
-	for &(channel, last) in updates {
-		if !session_rx.borrow().allows(generation, account_id, channel) {
+	let mut wait_events = Vec::with_capacity(ordered.len().min(MAX_WAIT_EVENTS));
+	let mut used = 0usize;
+	for (channel, last) in ordered {
+		if wait_events.len() >= MAX_WAIT_EVENTS {
+			break;
+		}
+		let parent = targets.get(&channel).copied().flatten();
+		if !session_rx
+			.borrow()
+			.allows(generation, account_id, channel, parent)
+		{
 			continue;
 		}
-		cursor = Some(cursor.map_or(last, |cur| cur.max(last)));
-		wait_events.push(WaitEvent {
+		let event = WaitEvent {
 			channel_id: channel.to_string(),
 			message_id: last.to_string(),
 			kind: WaitEventKind::PassiveUpdate,
 			message: None,
-		});
+		};
+		let cost = serde_json::to_vec(&event).map_or(usize::MAX, |b| b.len() + 1);
+		if used.saturating_add(cost) > budget {
+			break;
+		}
+		used += cost;
+		cursor = Some(cursor.map_or(last, |cur| cur.max(last)));
+		wait_events.push(event);
 	}
 	if wait_events.is_empty() {
 		return Response::err(ErrorCode::NotAllowed, "Allowlist changed while waiting");
@@ -2899,6 +3228,13 @@ async fn resolve_passive_updates(
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	fn policy(ids: impl IntoIterator<Item = Id>) -> AllowPolicy {
+		AllowPolicy {
+			allow_all: false,
+			allowed_channels: ids.into_iter().collect(),
+		}
+	}
 
 	fn sample_message(id: u64, channel: u64, author: u64, nonce: Option<&str>) -> Message {
 		let mut message = test_support::message(id, Id(channel));
@@ -2920,18 +3256,27 @@ mod tests {
 		let blocked_id = state
 			.channels
 			.iter()
-			.find(|c| c.supports_text() && c.id != allowed_id)
+			.find(|c| {
+				c.supports_text()
+					&& c.id != allowed_id
+					&& !(c.is_thread() && c.parent_id == Some(allowed_id))
+			})
 			.unwrap()
 			.id;
 
-		let mut allowed = BTreeSet::new();
-		allowed.insert(allowed_id);
+		let allowed = policy([allowed_id]);
 
 		let resp = handle_channels(&state, &allowed, &ChannelsParams::default());
 		let Some(ResponseData::Channels(list)) = resp.result else {
 			panic!("expected channels result");
 		};
-		assert!(list.channels.iter().all(|c| c.id == allowed_id.to_string()));
+		let allowed_str = allowed_id.to_string();
+		assert!(list.channels.iter().any(|c| c.id == allowed_str));
+		assert!(
+			list.channels.iter().all(
+				|c| c.id == allowed_str || c.parent_id.as_deref() == Some(allowed_str.as_str())
+			)
+		);
 
 		let denied = handle_messages(
 			&state,
@@ -3015,20 +3360,24 @@ mod tests {
 
 	#[tokio::test]
 	async fn wait_cancels_when_account_changes() {
-		let mut allowed = BTreeSet::new();
-		allowed.insert(Id(5));
+		let allowed = BTreeSet::from([Id(5)]);
+		let targets = BTreeMap::from([(Id(5), None)]);
 		let (session_tx, session_rx) = watch::channel(SessionSnapshot {
 			enabled: true,
 			generation: 1,
 			account_id: Some(Id(10)),
-			allowed_channels: Arc::new(allowed.clone()),
+			allow_all: false,
+			allowed_channels: Arc::new(allowed),
 		});
 		let (_events_tx, events_rx) = broadcast::channel(8);
 
 		let wait_task = tokio::spawn(run_wait_stream(
 			Id(10),
 			1,
-			allowed,
+			targets,
+			BTreeSet::new(),
+			false,
+			true,
 			Some(Id(1)),
 			false,
 			Duration::from_secs(10),
@@ -3160,7 +3509,7 @@ mod tests {
 		let mut controller = Controller::new(Err(std::io::Error::other("unused")));
 		controller.enabled = true;
 		controller.auto_send = true;
-		let mut allowed = BTreeSet::from([channel_id]);
+		let allowed = policy([channel_id]);
 		let mut alerts = Vec::new();
 
 		let (tx1, _rx1) = oneshot::channel();
@@ -3180,7 +3529,7 @@ mod tests {
 			&mut messaging,
 			None,
 			&tray,
-			&mut allowed,
+			&allowed,
 			&mut alerts,
 		);
 		assert!(matches!(cmd, Some(Command::Send { channel, .. }) if channel == channel_id));
@@ -3206,7 +3555,7 @@ mod tests {
 				&mut messaging,
 				None,
 				&tray,
-				&mut allowed,
+				&allowed,
 				&mut alerts,
 			);
 			assert!(cmd.is_none());
@@ -3249,7 +3598,7 @@ mod tests {
 		let tray = tray_window::State::default();
 		let mut controller = Controller::new(Err(std::io::Error::other("unused")));
 		controller.enabled = true;
-		let mut allowed = BTreeSet::from([parent_id]);
+		let allowed = policy([parent_id]);
 		let mut alerts = Vec::new();
 		let params = CreateThreadParams {
 			channel: parent_id.to_string(),
@@ -3306,7 +3655,16 @@ mod tests {
 			CreateThreadDispatch::Execute { channel, .. } if channel == parent_id
 		));
 
-		// RegisterCreatedThread inserts into State and auto-allowlists.
+		// RegisterCreatedThread inherits access from parent even when allowlist is full (128)
+		// without adding thread.id to allowed_channels.
+		messaging.agent_control_preferences.clear();
+		let mut full_ids = vec![parent_id];
+		for idx in 1..model::AgentControlPreferences::MAX_ALLOWED_CHANNELS as u64 {
+			if Id(idx) != parent_id {
+				full_ids.push(Id(idx));
+			}
+		}
+		let full_policy = policy(full_ids);
 		let mut thread = parent.clone();
 		thread.id = Id(900_001);
 		thread.parent_id = Some(parent_id);
@@ -3327,25 +3685,22 @@ mod tests {
 			&mut messaging,
 			None,
 			&tray,
-			&mut allowed,
+			&full_policy,
 			&mut alerts,
 		);
 		assert!(reg_rx.try_recv().unwrap());
 		assert!(state.channel(Id(900_001)).is_some());
-		assert!(messaging.agent_control_preferences.allows(Id(900_001)));
-		assert!(messaging.agent_control_preferences_changed);
-		assert!(allowed.contains(&Id(900_001)));
+		assert!(!full_policy.allowed_channels.contains(&Id(900_001)));
+		assert!(!messaging.agent_control_preferences_changed);
+		assert!(full_policy.allows(&state, Id(900_001)));
 
-		// When the allowlist is full (128), registration still succeeds with allowed = false.
-		messaging.agent_control_preferences.clear();
-		for idx in 1..=model::AgentControlPreferences::MAX_ALLOWED_CHANNELS as u64 {
-			messaging.agent_control_preferences.set(Id(idx), true);
-		}
+		// When parent is not allowed, registration succeeds with allowed = false.
+		let empty_policy = policy([]);
 		let mut thread2 = parent;
 		thread2.id = Id(900_002);
 		thread2.parent_id = Some(parent_id);
 		thread2.kind = 11;
-		thread2.name = "Overflow thread".into();
+		thread2.name = "Unlisted parent thread".into();
 		let (reg_tx2, mut reg_rx2) = oneshot::channel();
 		controller.handle_ui_request(
 			UiRequest::RegisterCreatedThread {
@@ -3361,12 +3716,12 @@ mod tests {
 			&mut messaging,
 			None,
 			&tray,
-			&mut allowed,
+			&empty_policy,
 			&mut alerts,
 		);
 		assert!(!reg_rx2.try_recv().unwrap());
 		assert!(state.channel(Id(900_002)).is_some());
-		assert!(!messaging.agent_control_preferences.allows(Id(900_002)));
+		assert!(!empty_policy.allows(&state, Id(900_002)));
 	}
 
 	#[test]
@@ -3406,8 +3761,7 @@ mod tests {
 		};
 
 		// Only source or only destination allowed must fail with NotAllowed.
-		for partial in [BTreeSet::from([from_channel]), BTreeSet::from([to_channel])] {
-			let mut allowed = partial;
+		for partial in [policy([from_channel]), policy([to_channel])] {
 			let (tx, mut rx) = oneshot::channel();
 			let cmd = controller.handle_ui_request(
 				make_req(tx),
@@ -3417,7 +3771,7 @@ mod tests {
 				&mut messaging,
 				None,
 				&tray,
-				&mut allowed,
+				&partial,
 				&mut alerts,
 			);
 			assert!(cmd.is_none());
@@ -3428,7 +3782,7 @@ mod tests {
 		}
 
 		// Both allowed with auto_send = false stages Forward immediately; revoking source prunes it.
-		let both = BTreeSet::from([from_channel, to_channel]);
+		let both = policy([from_channel, to_channel]);
 		let (tx1, mut rx1) = oneshot::channel();
 		let cmd = controller.handle_ui_request(
 			make_req(tx1),
@@ -3438,7 +3792,7 @@ mod tests {
 			&mut messaging,
 			None,
 			&tray,
-			&mut both.clone(),
+			&both,
 			&mut alerts,
 		);
 		assert!(cmd.is_none());
@@ -3455,7 +3809,7 @@ mod tests {
 				..
 			}) if *source_channel == from_channel && *message_id == source_message
 		));
-		let only_dest = BTreeSet::from([to_channel]);
+		let only_dest = policy([to_channel]);
 		controller.step_staged_drafts(
 			rt.handle(),
 			&ctx,
@@ -3476,7 +3830,7 @@ mod tests {
 			&mut messaging,
 			None,
 			&tray,
-			&mut both.clone(),
+			&both,
 			&mut alerts,
 		);
 		let draft_id = messaging.agent_staged_drafts[0].id;
@@ -3495,7 +3849,7 @@ mod tests {
 			&mut messaging,
 			None,
 			&tray,
-			&mut both.clone(),
+			&both,
 			&mut alerts,
 		);
 		let Some(Command::Forward {
@@ -3559,7 +3913,7 @@ mod tests {
 		let tray = tray_window::State::default();
 		let mut controller = Controller::new(Err(std::io::Error::other("unused")));
 		controller.enabled = true;
-		let mut allowed = BTreeSet::from([channel_id]);
+		let allowed = policy([channel_id]);
 		let mut alerts = Vec::new();
 
 		// Unfocused window generates a bounded OS draft alert and leaves user draft/reply intact.
@@ -3580,7 +3934,7 @@ mod tests {
 			&mut messaging,
 			None,
 			&tray,
-			&mut allowed,
+			&allowed,
 			&mut alerts,
 		);
 		let ResponseData::Send(staged) = rx1.try_recv().unwrap().result.unwrap() else {
@@ -3652,7 +4006,7 @@ mod tests {
 			&mut messaging,
 			None,
 			&tray,
-			&mut allowed,
+			&allowed,
 			&mut alerts,
 		);
 		assert!(alerts.is_empty());
@@ -3676,7 +4030,7 @@ mod tests {
 				&mut messaging,
 				None,
 				&tray,
-				&mut allowed,
+				&allowed,
 				&mut alerts,
 			);
 		}
@@ -3701,7 +4055,7 @@ mod tests {
 			&mut messaging,
 			None,
 			&tray,
-			&mut allowed,
+			&allowed,
 			&mut alerts,
 		);
 		assert_eq!(
@@ -3800,7 +4154,7 @@ mod tests {
 
 		// Missing connection/api must return NotConnected.
 		let DownloadDispatch::Immediate(not_conn) =
-			handle_download_attachment(&state, &BTreeSet::from([channel_id]), None, &params)
+			handle_download_attachment(&state, &policy([channel_id]), None, &params)
 		else {
 			panic!("expected Immediate NotConnected");
 		};
@@ -3808,7 +4162,7 @@ mod tests {
 
 		// Excluded channel must return NotAllowed.
 		let DownloadDispatch::Immediate(denied) =
-			handle_download_attachment(&state, &BTreeSet::new(), Some(api.clone()), &params)
+			handle_download_attachment(&state, &policy([]), Some(api.clone()), &params)
 		else {
 			panic!("expected Immediate NotAllowed");
 		};
@@ -3825,7 +4179,7 @@ mod tests {
 		};
 		let DownloadDispatch::Immediate(too_large) = handle_download_attachment(
 			&state,
-			&BTreeSet::from([channel_id]),
+			&policy([channel_id]),
 			Some(api.clone()),
 			&too_big_params,
 		) else {
@@ -3844,7 +4198,7 @@ mod tests {
 		};
 		let DownloadDispatch::Immediate(forbidden) = handle_download_attachment(
 			&state,
-			&BTreeSet::from([channel_id]),
+			&policy([channel_id]),
 			Some(api.clone()),
 			&bad_url_params,
 		) else {
@@ -3868,12 +4222,7 @@ mod tests {
 			max_bytes,
 			cached,
 			..
-		} = handle_download_attachment(
-			&state,
-			&BTreeSet::from([channel_id]),
-			Some(api),
-			&good_params,
-		)
+		} = handle_download_attachment(&state, &policy([channel_id]), Some(api), &good_params)
 		else {
 			panic!("expected Stream dispatch");
 		};
@@ -3882,5 +4231,360 @@ mod tests {
 			(channel_id, good_id, attachment_id, 1024)
 		);
 		assert!(cached.is_some());
+	}
+
+	#[tokio::test]
+	async fn parent_channel_allows_threads_allow_all_and_wait_discovers_new_threads() {
+		let mut state = test_support::demo_state();
+		state.auth = AuthState::Authenticated;
+		state.demo = true;
+		let parent_text = state
+			.channels
+			.iter()
+			.find(|c| c.guild.is_some() && c.kind == 0 && state.can_read_history(c.id))
+			.expect("demo guild text channel")
+			.clone();
+		let parent_id = parent_text.id;
+		let guild_id = parent_text.guild.unwrap();
+		let base_guild = state
+			.guilds
+			.iter()
+			.find(|g| g.id == guild_id)
+			.unwrap()
+			.clone();
+
+		let forum_id = Id(910_001);
+		let mut forum = parent_text.clone();
+		forum.id = forum_id;
+		forum.kind = 15;
+		forum.name = "agent-forum".into();
+		forum.parent_id = None;
+
+		let text_thread_id = Id(910_002);
+		let mut text_thread = parent_text.clone();
+		text_thread.id = text_thread_id;
+		text_thread.kind = 11;
+		text_thread.name = "text-child".into();
+		text_thread.parent_id = Some(parent_id);
+
+		let forum_thread_id = Id(910_003);
+		let mut forum_thread = parent_text.clone();
+		forum_thread.id = forum_thread_id;
+		forum_thread.kind = 11;
+		forum_thread.name = "forum-child".into();
+		forum_thread.parent_id = Some(forum_id);
+
+		let category_id = Id(910_004);
+		let mut category = parent_text.clone();
+		category.id = category_id;
+		category.kind = 4;
+		category.name = "cat".into();
+		category.parent_id = None;
+
+		let category_child_id = Id(910_005);
+		let mut category_child = parent_text.clone();
+		category_child.id = category_child_id;
+		category_child.kind = 0;
+		category_child.name = "sibling-in-cat".into();
+		category_child.parent_id = Some(category_id);
+
+		state
+			.channels
+			.extend([forum, text_thread, forum_thread, category, category_child]);
+		let base_channel_perm = state
+			.permissions
+			.channels
+			.get(&parent_id)
+			.cloned()
+			.unwrap_or(model::permissions::Channel {
+				id: parent_id,
+				guild: guild_id,
+				overwrites: Some(Vec::new()),
+			});
+		for ch_id in [forum_id, category_child_id] {
+			let mut perm = base_channel_perm.clone();
+			perm.id = ch_id;
+			state.permissions.channels.insert(ch_id, perm);
+		}
+		assert!(state.can_view(forum_id));
+		assert!(state.can_read_history(forum_thread_id));
+		assert!(state.can_view(category_child_id));
+
+		let api = Arc::new(
+			DiscordApi::new(Arc::new(
+				client_core::auth::SessionSecret::from_owner_input("SYNTHETIC_AGENT_TOKEN".into())
+					.unwrap(),
+			))
+			.unwrap(),
+		);
+		let parent_policy = policy([parent_id, forum_id, category_id]);
+
+		// handle_channels exposes parent text channel + both threads, never forum container or category child.
+		let resp = handle_channels(&state, &parent_policy, &ChannelsParams::default());
+		let Some(ResponseData::Channels(list)) = resp.result else {
+			panic!("expected channels result");
+		};
+		let ids: BTreeSet<String> = list.channels.into_iter().map(|c| c.id).collect();
+		assert!(ids.contains(&parent_id.to_string()));
+		assert!(ids.contains(&text_thread_id.to_string()));
+		assert!(ids.contains(&forum_thread_id.to_string()));
+		assert!(!ids.contains(&forum_id.to_string()));
+		assert!(!ids.contains(&category_child_id.to_string()));
+
+		// Messages and attachment downloads allow inherited threads, reject forum container as Forbidden,
+		// and reject non-thread category children as NotAllowed.
+		let msgs_forum = handle_messages(
+			&state,
+			&parent_policy,
+			None,
+			&MessagesParams {
+				channel: forum_id.to_string(),
+				after: None,
+				before: None,
+				limit: None,
+			},
+		);
+		let MessagesDispatch::Immediate(forum_err) = msgs_forum else {
+			panic!("expected Immediate Forbidden for forum container");
+		};
+		assert_eq!(forum_err.error.unwrap().code, ErrorCode::Forbidden);
+
+		let msgs_cat_child = handle_messages(
+			&state,
+			&parent_policy,
+			None,
+			&MessagesParams {
+				channel: category_child_id.to_string(),
+				after: None,
+				before: None,
+				limit: None,
+			},
+		);
+		let MessagesDispatch::Immediate(cat_err) = msgs_cat_child else {
+			panic!("expected Immediate NotAllowed for category child");
+		};
+		assert_eq!(cat_err.error.unwrap().code, ErrorCode::NotAllowed);
+
+		let msgs_thread = handle_messages(
+			&state,
+			&parent_policy,
+			None,
+			&MessagesParams {
+				channel: forum_thread_id.to_string(),
+				after: None,
+				before: None,
+				limit: None,
+			},
+		);
+		let MessagesDispatch::Immediate(thread_res) = msgs_thread else {
+			panic!("expected Immediate NotConnected for unopened demo thread");
+		};
+		assert_eq!(thread_res.error.unwrap().code, ErrorCode::NotConnected);
+
+		let dl_forum = handle_download_attachment(
+			&state,
+			&parent_policy,
+			Some(api.clone()),
+			&DownloadAttachmentParams {
+				channel: forum_id.to_string(),
+				message_id: "1".into(),
+				attachment_id: "2".into(),
+				max_bytes: Some(1024),
+			},
+		);
+		let DownloadDispatch::Immediate(dl_forum_err) = dl_forum else {
+			panic!("expected Immediate Forbidden for forum attachment download");
+		};
+		assert_eq!(dl_forum_err.error.unwrap().code, ErrorCode::Forbidden);
+
+		let dl_cat_child = handle_download_attachment(
+			&state,
+			&parent_policy,
+			Some(api.clone()),
+			&DownloadAttachmentParams {
+				channel: category_child_id.to_string(),
+				message_id: "1".into(),
+				attachment_id: "2".into(),
+				max_bytes: Some(1024),
+			},
+		);
+		let DownloadDispatch::Immediate(dl_cat_err) = dl_cat_child else {
+			panic!("expected Immediate NotAllowed for category child attachment download");
+		};
+		assert_eq!(dl_cat_err.error.unwrap().code, ErrorCode::NotAllowed);
+
+		// Wait scope on a forum container expands to watch the forum and its threads.
+		let forum_scope = resolve_wait_targets(&state, &parent_policy, &[forum_id.to_string()])
+			.expect("forum wait scope should succeed");
+		assert!(forum_scope.watched_parents.contains(&forum_id));
+		assert_eq!(
+			forum_scope.targets.get(&forum_thread_id),
+			Some(&Some(forum_id))
+		);
+		assert!(!forum_scope.targets.contains_key(&forum_id));
+
+		// allow_all Status reports allow_all: true and effective accessible conversation count.
+		let ctx = egui::Context::default();
+		let mut messaging = ui::MessagingUi::default();
+		let tray = tray_window::State::default();
+		let mut controller = Controller::new(Err(std::io::Error::other("unused")));
+		controller.enabled = true;
+		let allow_all_policy = AllowPolicy {
+			allow_all: true,
+			allowed_channels: BTreeSet::new(),
+		};
+		let mut alerts = Vec::new();
+		let (status_tx, mut status_rx) = oneshot::channel();
+		controller.handle_ui_request(
+			UiRequest::Status { reply: status_tx },
+			Instant::now(),
+			&ctx,
+			&mut state,
+			&mut messaging,
+			None,
+			&tray,
+			&allow_all_policy,
+			&mut alerts,
+		);
+		let ResponseData::Status(status) = status_rx.try_recv().unwrap().result.unwrap() else {
+			panic!("expected Status result");
+		};
+		assert!(status.allow_all);
+		assert!(status.allowed_channel_count > 0);
+
+		// compute_watched_guilds covers configured guild, clears when disabled, and caps at MAX_WATCHED_GUILDS.
+		assert_eq!(
+			compute_watched_guilds(true, &state, &policy([parent_id])),
+			BTreeSet::from([guild_id])
+		);
+		assert!(compute_watched_guilds(false, &state, &allow_all_policy).is_empty());
+		let base_guild_perm = state.permissions.guilds.get(&guild_id).cloned().unwrap();
+		for idx in 0..(discord_gateway::MAX_WATCHED_GUILDS as u64 + 6) {
+			let gid = Id(920_000 + idx);
+			let ch_id = Id(930_000 + idx);
+			let mut g = base_guild.clone();
+			g.id = gid;
+			g.name = format!("G{idx}");
+			state.guilds.push(g);
+			let mut g_perm = base_guild_perm.clone();
+			g_perm.id = gid;
+			g_perm.owner = state.user.as_ref().map(|u| u.id);
+			state.permissions.guilds.insert(gid, g_perm);
+			let mut ch = parent_text.clone();
+			ch.id = ch_id;
+			ch.guild = Some(gid);
+			ch.name = format!("ch-{idx}");
+			ch.parent_id = None;
+			state.channels.push(ch);
+			state.permissions.channels.insert(
+				ch_id,
+				model::permissions::Channel {
+					id: ch_id,
+					guild: gid,
+					overwrites: Some(Vec::new()),
+				},
+			);
+		}
+		assert_eq!(
+			compute_watched_guilds(true, &state, &allow_all_policy).len(),
+			discord_gateway::MAX_WATCHED_GUILDS
+		);
+
+		// run_wait_stream dynamically discovers a new thread under a watched parent and delivers its message.
+		let account_id = state.user.as_ref().unwrap().id;
+		let new_thread_id = Id(940_001);
+		let (session_tx, session_rx) = watch::channel(SessionSnapshot {
+			enabled: true,
+			generation: 1,
+			account_id: Some(account_id),
+			allow_all: false,
+			allowed_channels: Arc::new(BTreeSet::from([parent_id])),
+		});
+		let (events_tx, events_rx) = broadcast::channel(8);
+		let wait_discover = tokio::spawn(run_wait_stream(
+			account_id,
+			1,
+			BTreeMap::new(),
+			BTreeSet::from([parent_id]),
+			false,
+			false,
+			None,
+			false,
+			Duration::from_secs(5),
+			Vec::new(),
+			None,
+			events_rx,
+			session_rx,
+		));
+		tokio::task::yield_now().await;
+		let _ = events_tx.send(AgentLiveEvent::ChannelsDiscovered(Arc::from([
+			crate::connection::DiscoveredChannel {
+				id: new_thread_id,
+				parent_id: Some(parent_id),
+				is_dm: false,
+			},
+		])));
+		tokio::task::yield_now().await;
+		let _ = events_tx.send(AgentLiveEvent::Message(Arc::new(sample_message(
+			950_001,
+			new_thread_id.0,
+			account_id.0,
+			None,
+		))));
+		let discovered = wait_discover.await.unwrap();
+		let Some(ResponseData::Wait(wait_res)) = discovered.result else {
+			panic!("expected Wait result from discovered thread, got {discovered:?}");
+		};
+		assert!(!wait_res.timed_out);
+		assert_eq!(wait_res.events.len(), 1);
+		assert_eq!(wait_res.events[0].channel_id, new_thread_id.to_string());
+		assert_eq!(wait_res.events[0].kind, WaitEventKind::Message);
+
+		// Revoking the watched parent cancels run_wait_stream with NotAllowed.
+		let wait_parent_revoke = tokio::spawn(run_wait_stream(
+			account_id,
+			1,
+			BTreeMap::new(),
+			BTreeSet::from([parent_id]),
+			false,
+			false,
+			None,
+			false,
+			Duration::from_secs(5),
+			Vec::new(),
+			None,
+			events_tx.subscribe(),
+			session_tx.subscribe(),
+		));
+		tokio::task::yield_now().await;
+		session_tx.send_modify(|s| s.allowed_channels = Arc::new(BTreeSet::new()));
+		assert_eq!(
+			wait_parent_revoke.await.unwrap().error.unwrap().code,
+			ErrorCode::NotAllowed
+		);
+
+		// Disabling allow_all cancels a watch_all wait with NotAllowed.
+		session_tx.send_modify(|s| s.allow_all = true);
+		let wait_all_revoke = tokio::spawn(run_wait_stream(
+			account_id,
+			1,
+			BTreeMap::new(),
+			BTreeSet::new(),
+			true,
+			false,
+			None,
+			false,
+			Duration::from_secs(5),
+			Vec::new(),
+			None,
+			events_tx.subscribe(),
+			session_tx.subscribe(),
+		));
+		tokio::task::yield_now().await;
+		session_tx.send_modify(|s| s.allow_all = false);
+		assert_eq!(
+			wait_all_revoke.await.unwrap().error.unwrap().code,
+			ErrorCode::NotAllowed
+		);
 	}
 }

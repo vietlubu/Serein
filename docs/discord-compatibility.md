@@ -3686,6 +3686,18 @@ cache now holds 512 cards within 2 MiB. Cards the sync did not cover keep the bo
 described above. Synthetic tests cover the filter and the seeding; acceptance on a normal account
 is live-unverified.
 
+## Watched-guild subscriptions for local agent control — December 31, 2026
+
+When opt-in local agent control is enabled, Serein keeps up to 32 servers containing allowed
+conversations (or viewable servers under `allow_all`) subscribed via Gateway op 37
+(`"typing": true, "threads": true, "activities": true, "member_updates": false, "channels": {}`),
+skips sending `"typing": false` when the People pane switches away from a watched server,
+unsubscribes when a server leaves the watched set or local control is disabled, re-subscribes
+after `READY` / diff-syncs after `RESUMED`, and forwards `CHANNEL_CREATE`, `THREAD_CREATE`, and
+`THREAD_LIST_SYNC` updates to live `wait` listeners. This behavior is **unofficial and
+live-unverified**: it is covered only by synthetic Gateway tests (`watched_guilds_subscribe_survive_member_switch_and_unsubscribe_on_removal`)
+and local-control unit tests.
+
 ## Frequently used emoji from frecency settings — November 6, 2026
 
 The emoji pickers' frequently used rows follow the account's synced rankings, as the official

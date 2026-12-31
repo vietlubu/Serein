@@ -746,6 +746,20 @@ fn subscription_packet(
 	Frame::Text(serde_json::json!({"op":37,"d":{"subscriptions":{guild.to_string():{"typing":typing,"threads":true,"activities":true,"member_updates":false,"members":[],"channels":channels,"thread_member_lists":threads}}}}).to_string().into())
 }
 
+pub const MAX_WATCHED_GUILDS: usize = 32;
+
+fn guild_watch_entry(subscribe: bool) -> serde_json::Value {
+	serde_json::json!({
+		"typing": subscribe,
+		"threads": subscribe,
+		"activities": subscribe,
+		"member_updates": false,
+		"members": [],
+		"channels": {},
+		"thread_member_lists": []
+	})
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MemberApply {
 	Ignored,
@@ -1517,6 +1531,7 @@ pub async fn run_with_activity(
 			member_queries: activity.2,
 			spotify: activity.3,
 			afk: activity.4,
+			watched_guilds: watch::channel(Default::default()).1,
 			observe: &observe,
 		}),
 		emit,
@@ -1540,6 +1555,7 @@ pub async fn run_with_activity_recovery(
 		watch::Receiver<client_core::member_search::Queries>,
 		watch::Receiver<Option<discord_protocol::spotify::Activity>>,
 		watch::Receiver<bool>,
+		watch::Receiver<std::collections::BTreeSet<Id>>,
 	),
 	observe: impl Fn(ActivityObservation) -> Result<(), Failure> + Sync,
 	report: impl Fn(Report) + Sync,
@@ -1556,6 +1572,7 @@ pub async fn run_with_activity_recovery(
 			member_queries: activity.2,
 			spotify: activity.3,
 			afk: activity.4,
+			watched_guilds: activity.5,
 			observe: &observe,
 		}),
 		Some(&reconnect),
@@ -1572,6 +1589,7 @@ struct ActivityInput<'a> {
 	receiver: watch::Receiver<Vec<discord_protocol::rpc::Activity>>,
 	own_presence: watch::Receiver<model::OwnPresence>,
 	afk: watch::Receiver<bool>,
+	watched_guilds: watch::Receiver<std::collections::BTreeSet<Id>>,
 	observe: &'a (dyn Fn(ActivityObservation) -> Result<(), Failure> + Sync),
 }
 async fn run_inner(
@@ -1621,6 +1639,7 @@ async fn run_recoverable(
 		member_queries: watch::channel(Default::default()).1,
 		own_presence: watch::channel(model::OwnPresence::default()).1,
 		afk: watch::channel(false).1,
+		watched_guilds: watch::channel(std::collections::BTreeSet::new()).1,
 		observe: &ignore_observation,
 	});
 	let site = SiteCell::default();
@@ -1718,12 +1737,16 @@ async fn run_session(
 	let mut presence_open = activity_enabled;
 	let mut afk_open = activity_enabled;
 	let mut spotify_open = activity_enabled;
+	let mut watched_open = activity_enabled;
+	let mut subscribed_watched_guilds = std::collections::BTreeSet::<Id>::new();
+	let mut watched_dirty = true;
 	let ActivityInput {
 		receiver: activity,
 		spotify,
 		member_queries,
 		own_presence,
 		afk,
+		watched_guilds,
 		observe,
 	} = activity;
 	let observe = *observe;
@@ -1941,11 +1964,12 @@ async fn run_session(
 					);
 					// The empty-channels frame is only the first guild subscribe. Sending it
 					// again replaces the open channel and drops the history stream.
-					let guild_open = active_members.as_ref().is_some_and(|active| {
-						active.subscription.guild == subscription.guild
-							&& !active.subscription.thread
-							&& !subscription.thread
-					});
+					let guild_open = subscribed_watched_guilds.contains(&subscription.guild)
+						|| active_members.as_ref().is_some_and(|active| {
+							active.subscription.guild == subscription.guild
+								&& !active.subscription.thread
+								&& !subscription.thread
+						});
 					if !guild_open {
 						let typing = subscription_packet(subscription.guild, true, None, false);
 						if !matches!(
@@ -2033,6 +2057,44 @@ async fn run_session(
 					);
 				}
 				sent_members = true;
+			}
+			if ready_at.is_some() && watched_dirty {
+				let desired: std::collections::BTreeSet<Id> = watched_guilds
+					.borrow_and_update()
+					.iter()
+					.copied()
+					.filter(|id| id.0 != 0)
+					.take(MAX_WATCHED_GUILDS)
+					.collect();
+				let active_guild = active_members
+					.as_ref()
+					.map(|active| active.subscription.guild);
+				let mut updates = serde_json::Map::new();
+				for &guild in desired.difference(&subscribed_watched_guilds) {
+					if Some(guild) != active_guild {
+						updates.insert(guild.to_string(), guild_watch_entry(true));
+					}
+				}
+				for &guild in subscribed_watched_guilds.difference(&desired) {
+					if Some(guild) != active_guild {
+						updates.insert(guild.to_string(), guild_watch_entry(false));
+					}
+				}
+				if !updates.is_empty() {
+					let packet = Frame::Text(
+						serde_json::json!({ "op": 37, "d": { "subscriptions": updates } })
+							.to_string()
+							.into(),
+					);
+					if !matches!(
+						timeout(Duration::from_secs(5), socket.send(packet)).await,
+						Ok(Ok(()))
+					) {
+						break;
+					}
+				}
+				subscribed_watched_guilds = desired;
+				watched_dirty = false;
 			}
 			let presence_deadline = active_members
 				.as_ref()
@@ -2164,6 +2226,10 @@ async fn run_session(
 				_=tokio::time::sleep_until(calls.departure_deadline.unwrap_or(ready_deadline)), if calls.departure_deadline.is_some() => {
 					if let Some(event)=calls.departure_expired() {emit(event)?;}
 				}
+				changed = watched_guilds.changed(), if watched_open && ready_at.is_some() => {
+					watched_open = changed.is_ok();
+					watched_dirty = true;
+				}
 				changed = member_queries.changed(), if queries_open && ready_at.is_some() => {
 					queries_open = changed.is_ok();
 					queries.update(&member_queries.borrow_and_update());
@@ -2209,7 +2275,11 @@ async fn run_session(
 								if retired_lists.len() == RETIRED_LISTS { retired_lists.remove(0); }
 								retired_lists.push((old.subscription.guild, old.subscription.list_id.clone(), old.wire_list.clone()));
 							}
-							if !matches!(timeout(Duration::from_secs(5),socket.send(subscription_packet(old.subscription.guild,false,None,old.subscription.thread))).await,Ok(Ok(()))) {break;}
+							if !subscribed_watched_guilds.contains(&old.subscription.guild)
+								&& !matches!(timeout(Duration::from_secs(5),socket.send(subscription_packet(old.subscription.guild,false,None,old.subscription.thread))).await,Ok(Ok(())))
+							{
+								break;
+							}
 						}
 						members_deadline=None;
 					}
@@ -2297,6 +2367,8 @@ async fn run_session(
 										direct_presence=presence::Pending::default();
 										shared_presence=presence::Pending::shared();
 										active_members=None;members_deadline=None;sent_members = !subscriptions_open;
+										subscribed_watched_guilds.clear();
+										watched_dirty = true;
 										// A new session holds no channel ranges.
 										ranged = RangedGuilds::default();
 										let mut envelope = ready::decode(packet.d.get().as_bytes()).map_err(|_| diagnosed(emit, Failure::ProtocolAt("Gateway login: invalid READY identity or relationships"), ready::diagnose(packet.d.get().as_bytes())))?;
@@ -2474,7 +2546,7 @@ async fn run_session(
 										if !participants.is_empty() { emit(Event::Voice(client_core::voice::Event::Snapshot { partial: true, guild: None, participants }))?; }
 										calls.users.clear();
 									}
-									"RESUMED" => { emit(Event::Interaction(client_core::interactions::Event::Session(state.session.clone().ok_or(Failure::Protocol)?)))?; emit(Event::Resumed)?; state.failures = 0; ready_at = Some(Instant::now()); },
+									"RESUMED" => { emit(Event::Interaction(client_core::interactions::Event::Session(state.session.clone().ok_or(Failure::Protocol)?)))?; emit(Event::Resumed)?; state.failures = 0; ready_at = Some(Instant::now()); watched_dirty = true; },
 									"CALL_CREATE" | "CALL_UPDATE" | "CALL_DELETE" | "CHANNEL_INFO" | "VOICE_CHANNEL_START_TIME_UPDATE" | "VOICE_STATE_UPDATE" | "VOICE_SERVER_UPDATE" | "STAGE_INSTANCE_CREATE" | "STAGE_INSTANCE_UPDATE" | "STAGE_INSTANCE_DELETE" | "STREAM_CREATE" | "STREAM_SERVER_UPDATE" | "STREAM_UPDATE" | "STREAM_DELETE" => calls.dispatch(packet.t.as_deref().unwrap_or(""),packet.d.get().as_bytes(),owner_id,&emit)?,
 									"THREAD_MEMBER_LIST_UPDATE" => {
 										if let Some(active) = &mut active_members {
@@ -3308,7 +3380,7 @@ mod tests {
 	                let result = run_inner(
 	                    Arc::new(SessionSecret::from_owner_input("synthetic-owner-session".into()).unwrap()),
 	                    "wss://gateway.discord.gg/".into(), watch::channel(None).1,
-	                    mpsc::channel(1).1, Some(ActivityInput { spotify: watch::channel(None).1, member_queries: watch::channel(Default::default()).1, receiver, own_presence: presence_receiver, afk: watch::channel(false).1, observe: &|value| { observations.send_replace(value); Ok(()) } }), |_| Ok(()), Some(&endpoint),
+	                    mpsc::channel(1).1, Some(ActivityInput { spotify: watch::channel(None).1, member_queries: watch::channel(Default::default()).1, receiver, own_presence: presence_receiver, afk: watch::channel(false).1, watched_guilds: watch::channel(Default::default()).1, observe: &|value| { observations.send_replace(value); Ok(()) } }), |_| Ok(()), Some(&endpoint),
 	                ).await;
 	                finished.send(()).unwrap();
 	                result
@@ -5206,6 +5278,115 @@ mod member_tests {
 		};
 		server.abort();
 		loaded.unwrap().unwrap();
+	}
+
+	#[tokio::test]
+	async fn watched_guilds_subscribe_survive_member_switch_and_unsubscribe_on_removal() {
+		let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+		let endpoint = format!("ws://{}/", listener.local_addr().unwrap());
+		let (selection, receive) = watch::channel(None::<MemberSubscription>);
+		let (watched_tx, watched_rx) = watch::channel(std::collections::BTreeSet::from([Id(2)]));
+		let (_activity_tx, activity_rx) = watch::channel(Vec::new());
+		let (_presence_tx, presence_rx) = watch::channel(model::OwnPresence::default());
+		let (_queries_tx, queries_rx) = watch::channel(Default::default());
+		let (_spotify_tx, spotify_rx) = watch::channel(None);
+		let (_afk_tx, afk_rx) = watch::channel(false);
+		let ignore_observation = |_| Ok(());
+		let (done_tx, done_rx) = tokio::sync::oneshot::channel::<()>();
+
+		let server = tokio::spawn(async move {
+			let mut socket = synthetic_gateway(listener).await;
+			let mut saw_watch_on = false;
+			let mut saw_member_range = false;
+			let mut saw_member_switch_away = false;
+			let mut saw_watch_off = false;
+			while let Some(Ok(Frame::Text(text))) = socket.next().await {
+				let packet: serde_json::Value = serde_json::from_str(&text).unwrap();
+				if packet["op"] == 40 {
+					let _ = socket
+						.send(Frame::Text(json!({"op":11,"d":null}).to_string().into()))
+						.await;
+					continue;
+				}
+				if packet["op"] != 37 {
+					continue;
+				}
+				let subs = packet["d"]["subscriptions"].as_object().unwrap();
+				if let Some(sub) = subs.get("2") {
+					let typing = sub["typing"].as_bool().unwrap();
+					let threads = sub["threads"].as_bool().unwrap();
+					let channels = sub["channels"].as_object().unwrap();
+					if !saw_watch_on {
+						assert!(typing && threads && channels.is_empty());
+						saw_watch_on = true;
+						selection
+							.send(Some(MemberSubscription {
+								thread: false,
+								guild: Id(2),
+								channel: Id(20),
+								request: 1,
+								list_id: "everyone".into(),
+								ranges: vec![[0, 99]],
+							}))
+							.unwrap();
+					} else if !saw_member_range {
+						assert!(typing && channels.contains_key("20"));
+						saw_member_range = true;
+						selection
+							.send(Some(MemberSubscription {
+								thread: false,
+								guild: Id(3),
+								channel: Id(30),
+								request: 2,
+								list_id: "everyone".into(),
+								ranges: vec![[0, 99]],
+							}))
+							.unwrap();
+					} else if !saw_member_switch_away {
+						if !typing {
+							panic!(
+								"unsubscribed watched guild 2 when switching member pane: {packet}"
+							);
+						}
+						panic!("unexpected op 37 for guild 2 before switch completed: {packet}");
+					} else {
+						assert!(!typing && !threads);
+						saw_watch_off = true;
+						break;
+					}
+				}
+				if saw_member_range && !saw_member_switch_away && subs.contains_key("3") {
+					saw_member_switch_away = true;
+					watched_tx.send(std::collections::BTreeSet::new()).unwrap();
+				}
+			}
+			assert!(saw_watch_on && saw_member_range && saw_member_switch_away && saw_watch_off);
+			let _ = done_tx.send(());
+		});
+
+		let client = run_inner(
+			Arc::new(SessionSecret::from_owner_input("synthetic-owner-session".into()).unwrap()),
+			"wss://gateway.discord.gg/".into(),
+			receive,
+			mpsc::channel(1).1,
+			Some(ActivityInput {
+				spotify: spotify_rx,
+				member_queries: queries_rx,
+				receiver: activity_rx,
+				own_presence: presence_rx,
+				afk: afk_rx,
+				watched_guilds: watched_rx,
+				observe: &ignore_observation,
+			}),
+			|_| Ok(()),
+			Some(&endpoint),
+		);
+		let outcome = tokio::select! {
+			result = client => Err(format!("gateway stopped: {result:?}")),
+			finished = timeout(Duration::from_secs(5), done_rx) => finished.map_err(|_| "watched_guilds test timed out".to_owned()),
+		};
+		server.abort();
+		outcome.unwrap().unwrap();
 	}
 }
 

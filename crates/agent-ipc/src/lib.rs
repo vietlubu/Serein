@@ -591,6 +591,8 @@ pub struct StatusResult {
 	#[serde(default, skip_serializing_if = "Option::is_none")]
 	pub account: Option<AccountInfo>,
 	pub allowed_channel_count: usize,
+	#[serde(default)]
+	pub allow_all: bool,
 	pub socket: String,
 	pub pending_send_confirmation: bool,
 	#[serde(default)]

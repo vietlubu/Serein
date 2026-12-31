@@ -514,10 +514,18 @@ pub fn channel_label(state: &State, channel: &Channel) -> String {
 		.iter()
 		.find(|guild| Some(guild.id) == channel.guild)
 		.map_or("", |guild| guild.name.as_str());
-	if guild_name.is_empty() {
-		format!("#{}", channel.name)
-	} else {
-		format!("{guild_name} / #{}", channel.name)
+	let parent_name = channel
+		.is_thread()
+		.then_some(channel.parent_id)
+		.flatten()
+		.and_then(|parent_id| state.channel(parent_id))
+		.filter(|parent| parent.guild == channel.guild && !parent.name.is_empty())
+		.map(|parent| parent.name.as_str());
+	match (guild_name.is_empty(), parent_name) {
+		(true, Some(parent)) => format!("#{parent} › {}", channel.name),
+		(false, Some(parent)) => format!("{guild_name} / #{parent} › {}", channel.name),
+		(true, None) => format!("#{}", channel.name),
+		(false, None) => format!("{guild_name} / #{}", channel.name),
 	}
 }
 
@@ -594,6 +602,27 @@ pub(crate) fn show_settings(
 			design::hint(ui, "agent-control-sign-in-hint");
 			return;
 		}
+		let mut allow_all = preferences.allow_all;
+		if design::switch(
+			ui,
+			"agent-control-allow-all-label",
+			Some("agent-control-allow-all-description"),
+			&mut allow_all,
+		)
+		.changed()
+			&& preferences.set_allow_all(allow_all)
+		{
+			*preferences_changed = true;
+		}
+		if preferences.allow_all {
+			design::notice(
+				ui,
+				design::Level::Warning,
+				"agent-control-allow-all-warning",
+			);
+			return;
+		}
+		design::card_divider(ui);
 		ui.horizontal(|ui| {
 			let heading = language.text_with_count(
 				"agent-control-allowed-heading",
@@ -621,6 +650,7 @@ pub(crate) fn show_settings(
 				}
 			});
 		});
+		design::hint(ui, "agent-control-allowed-threads-hint");
 		design::input(
 			ui,
 			egui::TextEdit::singleline(filter)
@@ -629,28 +659,113 @@ pub(crate) fn show_settings(
 				.desired_width(f32::INFINITY),
 		);
 		let query = filter.trim().to_lowercase();
-		let mut rows: Vec<(bool, String, Id)> = state
+		let eligible: Vec<&Channel> = state
 			.channels
 			.iter()
-			.filter(|channel| channel.supports_text() && state.can_view(channel.id))
-			.map(|channel| {
-				(
-					channel.guild.is_none(),
-					channel_label(state, channel),
-					channel.id,
-				)
-			})
-			.filter(|(_, label, id)| {
-				query.is_empty()
-					|| label.to_lowercase().contains(&query)
-					|| id.to_string().contains(&query)
+			.filter(|channel| {
+				(channel.supports_text() || channel.is_forum_like()) && state.can_view(channel.id)
 			})
 			.collect();
-		rows.sort_by(|a, b| {
+		let viewable_parents: std::collections::BTreeSet<Id> = eligible
+			.iter()
+			.filter(|c| c.can_host_threads() && c.guild.is_some())
+			.map(|c| c.id)
+			.collect();
+		let mut threads_by_parent: std::collections::BTreeMap<Id, Vec<&Channel>> =
+			std::collections::BTreeMap::new();
+		let mut top_level: Vec<(bool, String, &Channel)> = Vec::new();
+		for &channel in &eligible {
+			let same_guild_parent = channel
+				.is_thread()
+				.then_some(channel.parent_id)
+				.flatten()
+				.filter(|pid| {
+					viewable_parents.contains(pid)
+						&& state
+							.channel(*pid)
+							.is_some_and(|p| p.guild == channel.guild)
+				});
+			if let Some(parent_id) = same_guild_parent {
+				threads_by_parent
+					.entry(parent_id)
+					.or_default()
+					.push(channel);
+			} else {
+				top_level.push((
+					channel.guild.is_none(),
+					channel_label(state, channel),
+					channel,
+				));
+			}
+		}
+		top_level.sort_by(|a, b| {
 			b.0.cmp(&a.0)
 				.then_with(|| a.1.cmp(&b.1))
-				.then_with(|| a.2.cmp(&b.2))
+				.then_with(|| a.2.id.cmp(&b.2.id))
 		});
+		for threads in threads_by_parent.values_mut() {
+			threads.sort_by(|a, b| {
+				a.name
+					.to_lowercase()
+					.cmp(&b.name.to_lowercase())
+					.then_with(|| a.name.cmp(&b.name))
+					.then_with(|| a.id.cmp(&b.id))
+			});
+		}
+
+		struct Row {
+			id: Id,
+			display_name: String,
+			indent: bool,
+			can_host_threads: bool,
+			inherited_parent: Option<Id>,
+		}
+		let mut rows: Vec<Row> = Vec::new();
+		for (_, full_label, channel) in top_level {
+			let id_str = channel.id.to_string();
+			if query.is_empty()
+				|| full_label.to_lowercase().contains(&query)
+				|| id_str.contains(&query)
+			{
+				rows.push(Row {
+					id: channel.id,
+					display_name: full_label,
+					indent: false,
+					can_host_threads: channel.can_host_threads(),
+					inherited_parent: None,
+				});
+			}
+			if let Some(children) = threads_by_parent.get(&channel.id) {
+				for &thread in children {
+					let thread_full_label = channel_label(state, thread);
+					let thread_id_str = thread.id.to_string();
+					if query.is_empty() {
+						let short = if thread.name.is_empty() {
+							thread_id_str
+						} else {
+							thread.name.clone()
+						};
+						rows.push(Row {
+							id: thread.id,
+							display_name: format!("↳ {short}"),
+							indent: true,
+							can_host_threads: false,
+							inherited_parent: Some(channel.id),
+						});
+					} else if thread_full_label.to_lowercase().contains(&query)
+						|| thread_id_str.contains(&query)
+					{
+						rows.push(Row {
+							id: thread.id,
+							display_name: thread_full_label,
+							indent: false,
+							can_host_threads: false,
+							inherited_parent: Some(channel.id),
+						});
+					}
+				}
+			}
+		}
 		if rows.is_empty() {
 			design::hint(ui, "agent-control-allowed-empty");
 		} else {
@@ -658,20 +773,79 @@ pub(crate) fn show_settings(
 				.id_salt("agent-control-allowed-channels")
 				.max_height(320.0)
 				.show(ui, |ui| {
-					let at_limit = preferences.allowed_channels.len()
-						>= AgentControlPreferences::MAX_ALLOWED_CHANNELS;
-					for (_, label, id) in rows {
-						let mut allowed = preferences.allows(id);
-						let enable_toggle = allowed || !at_limit;
-						if ui
-							.add_enabled(
-								enable_toggle,
-								egui::Checkbox::new(&mut allowed, format!("{label} ({id})")),
-							)
-							.changed()
-							&& preferences.set(id, allowed) == PreferenceEdit::Changed
-						{
-							*preferences_changed = true;
+					for row in rows {
+						let inherited = row
+							.inherited_parent
+							.is_some_and(|pid| preferences.allows_direct(pid));
+						let id_text = row.id.to_string();
+						if inherited {
+							let mut checked = true;
+							let text = language.text_with_args(
+								"agent-control-allowed-via-channel",
+								&[("name", &row.display_name), ("id", &id_text)],
+							);
+							ui.horizontal(|ui| {
+								if row.indent {
+									ui.add_space(20.0);
+								}
+								ui.add_enabled(false, egui::Checkbox::new(&mut checked, text));
+							});
+							continue;
+						}
+						let mut allowed = preferences.allows_direct(row.id);
+						let direct_child_ids: Vec<Id> = if row.can_host_threads {
+							let guild = state.channel(row.id).and_then(|c| c.guild);
+							state
+								.channels
+								.iter()
+								.filter(|t| {
+									t.is_thread()
+										&& t.parent_id == Some(row.id)
+										&& t.guild == guild
+										&& preferences.allows_direct(t.id)
+								})
+								.map(|t| t.id)
+								.collect()
+						} else {
+							Vec::new()
+						};
+						let fits = preferences
+							.allowed_channels
+							.len()
+							.saturating_sub(direct_child_ids.len())
+							< AgentControlPreferences::MAX_ALLOWED_CHANNELS;
+						let enable_toggle = allowed || fits;
+						let changed = ui
+							.horizontal(|ui| {
+								if row.indent {
+									ui.add_space(20.0);
+								}
+								ui.add_enabled(
+									enable_toggle,
+									egui::Checkbox::new(
+										&mut allowed,
+										format!("{} ({id_text})", row.display_name),
+									),
+								)
+								.changed()
+							})
+							.inner;
+						if changed {
+							if allowed {
+								if fits {
+									let mut edited = false;
+									for child_id in direct_child_ids {
+										edited |= preferences.forget(child_id);
+									}
+									if preferences.set(row.id, true) == PreferenceEdit::Changed
+										|| edited
+									{
+										*preferences_changed = true;
+									}
+								}
+							} else if preferences.set(row.id, false) == PreferenceEdit::Changed {
+								*preferences_changed = true;
+							}
 						}
 					}
 				});

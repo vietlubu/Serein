@@ -18,11 +18,20 @@ use tokio::{
 	task::JoinHandle,
 };
 
+/// Newly discovered text/thread channel metadata for live agent `wait` expansion.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct DiscoveredChannel {
+	pub id: model::Id,
+	pub parent_id: Option<model::Id>,
+	pub is_dm: bool,
+}
+
 /// Lightweight live event tap for opt-in local agent `wait` requests.
 #[derive(Clone)]
 pub enum AgentLiveEvent {
 	Message(Arc<model::Message>),
 	PassiveUpdate(Arc<[(model::Id, model::Id)]>),
+	ChannelsDiscovered(Arc<[DiscoveredChannel]>),
 	SessionEnded,
 }
 
@@ -36,6 +45,8 @@ pub struct Connection {
 	pub agent_api: watch::Receiver<Option<Arc<DiscordApi>>>,
 	/// Broadcast tap for live agent `wait` callers; only populated when a receiver exists.
 	pub agent_events: tokio::sync::broadcast::Sender<AgentLiveEvent>,
+	/// Bounded set of guilds kept subscribed for live agent message/thread delivery.
+	pub agent_watched_guilds: watch::Sender<std::collections::BTreeSet<model::Id>>,
 	/// Why the session expired, recorded before `terminal` is published.
 	pub expiry: ExpirySlot,
 	/// Whether this connection reached READY, so a report can tell startup from mid-session.
@@ -275,6 +286,8 @@ impl Connection {
 		let (finished, terminal) = watch::channel(None);
 		let (agent_api_send, agent_api) = watch::channel(None);
 		let (agent_events, _) = tokio::sync::broadcast::channel(256);
+		let (agent_watched_guilds, watched_guilds_receive) =
+			watch::channel(std::collections::BTreeSet::new());
 		let gateway_agent_events = agent_events.clone();
 		let exit_agent_events = agent_events.clone();
 		let exit_agent_api = agent_api_send.clone();
@@ -436,7 +449,7 @@ impl Connection {
                 let gateway_wake=wake.clone();
                 let activity_wake=wake.clone();
                 let mut gateway_task=AbortTask(tokio::spawn(async move {
-                    let error=discord_gateway::run_with_activity_recovery(secret,discord_gateway::GATEWAY_URL.to_owned(),member_receive,voice_receive,gateway_reconnect,(activity_receive,presence_receive,member_query_receive,spotify_receive,afk_receive),move |observation| {
+                    let error=discord_gateway::run_with_activity_recovery(secret,discord_gateway::GATEWAY_URL.to_owned(),member_receive,voice_receive,gateway_reconnect,(activity_receive,presence_receive,member_query_receive,spotify_receive,afk_receive,watched_guilds_receive),move |observation| {
                         if activity_observed.send_if_modified(|current| { if *current == observation { false } else { *current = observation; true } }) { activity_wake.request_repaint(); }
                         Ok(())
                     },move |report| record_gateway_report(&report_slot, report),|event|{
@@ -494,6 +507,42 @@ impl Connection {
                                         .collect();
                                     if !updates.is_empty() {
                                         let _ = gateway_agent_events.send(AgentLiveEvent::PassiveUpdate(Arc::from(updates)));
+                                    }
+                                }
+                                Event::ChannelCreated(channel) | Event::ChannelRestored(channel)
+                                    if channel.supports_text() =>
+                                {
+                                    let _ = gateway_agent_events.send(AgentLiveEvent::ChannelsDiscovered(Arc::from([
+                                        DiscoveredChannel {
+                                            id: channel.id,
+                                            parent_id: channel.is_thread().then_some(channel.parent_id).flatten(),
+                                            is_dm: channel.guild.is_none(),
+                                        },
+                                    ])));
+                                }
+                                Event::ThreadsSync { threads, .. } => {
+                                    let discovered: Vec<DiscoveredChannel> = threads
+                                        .iter()
+                                        .filter(|t| t.supports_text() && t.is_thread() && t.parent_id.is_some())
+                                        .map(|t| DiscoveredChannel {
+                                            id: t.id,
+                                            parent_id: t.parent_id,
+                                            is_dm: false,
+                                        })
+                                        .collect();
+                                    if !discovered.is_empty() {
+                                        let _ = gateway_agent_events.send(AgentLiveEvent::ChannelsDiscovered(Arc::from(discovered)));
+                                    }
+                                }
+                                Event::ThreadChanged { patch, .. } => {
+                                    if let model::Patch::Value(parent_id) = patch.parent_id {
+                                        let _ = gateway_agent_events.send(AgentLiveEvent::ChannelsDiscovered(Arc::from([
+                                            DiscoveredChannel {
+                                                id: patch.id,
+                                                parent_id: Some(parent_id),
+                                                is_dm: false,
+                                            },
+                                        ])));
                                     }
                                 }
                                 _ => {}
@@ -1067,6 +1116,7 @@ impl Connection {
 			terminal,
 			agent_api,
 			agent_events,
+			agent_watched_guilds,
 			expiry,
 			ready,
 			gateway_report,

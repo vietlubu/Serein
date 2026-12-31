@@ -468,6 +468,15 @@ impl Channel {
 	pub fn supports_text(&self) -> bool {
 		matches!(self.kind, 0..=3 | 5 | 10..=13)
 	}
+	pub fn is_thread(&self) -> bool {
+		matches!(self.kind, 10..=12)
+	}
+	pub fn is_forum_like(&self) -> bool {
+		matches!(self.kind, 15 | 16)
+	}
+	pub fn can_host_threads(&self) -> bool {
+		matches!(self.kind, 0 | 5 | 15 | 16)
+	}
 }
 
 pub const MAX_STAGE_TOPIC_CHARS: usize = 120;

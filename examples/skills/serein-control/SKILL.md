@@ -10,7 +10,7 @@ Use `serein-ctl` to interact with a running Serein desktop client over its opt-i
 ## Prerequisites
 
 1. Serein must be running and signed in.
-2. In **Settings > Agent Control**, enable **Enable local control socket (CLI)** and explicitly allow each conversation the agent may access.
+2. In **Settings > Agent Control**, enable **Enable local control socket (CLI)** and allow each conversation or parent channel/forum the agent may access (allowing a channel or forum automatically includes all existing and future threads inside it). Alternatively, enable **Allow all accessible conversations** to grant access to every viewable conversation, including private DMs.
 3. Optional: **Send and create threads without confirmation** is off by default. Even when turned on, messages containing `@everyone` or `@here` are always staged as drafts for review in Serein.
 4. If your harness sandbox blocks Unix sockets outside the workspace, either allow access to the socket shown in Serein Settings (or set `SEREIN_SOCKET`) or run `serein-ctl` outside the sandbox. Never ask Serein to switch to TCP loopback.
 
@@ -20,14 +20,14 @@ Use `serein-ctl` to interact with a running Serein desktop client over its opt-i
    ```bash
    serein-ctl status
    ```
-   Verify `connected: true`, `authenticated: true`, and `allowed_channel_count > 0`. Note `account.id`, `auto_send`, and `staged_draft_count`; reset any stored cursors if the account changes.
+   Verify `connected: true`, `authenticated: true`, and `allowed_channel_count > 0`. Note `account.id`, `allow_all`, `auto_send`, and `staged_draft_count`; reset any stored cursors if the account changes.
 
 2. **Find allowed channels or unread activity (0 REST calls)**:
    ```bash
    serein-ctl channels [--query <name>] [--type dm|guild]
    serein-ctl inbox
    ```
-   `channels` reports `parent_id`, `can_read_history`, `can_send`, `can_create_thread`, and `can_create_private_thread`. `inbox` returns unread counts, mention counts, `last_message_id`, and any queued notification preview. It never marks messages as read.
+   `channels` reports `parent_id`, `can_read_history`, `can_send`, `can_create_thread`, and `can_create_private_thread`. When a parent channel or forum is allowed, its existing and future threads appear here automatically (forum containers themselves cannot be read or sent directly). `inbox` returns unread counts, mention counts, `last_message_id`, and any queued notification preview. It never marks messages as read.
 
 3. **Read messages with cursor pagination**:
    ```bash
@@ -44,6 +44,7 @@ Use `serein-ctl` to interact with a running Serein desktop client over its opt-i
    serein-ctl wait [--channel <id>]... [--after <cursor>] [--mentions-only] [--timeout 25]
    ```
    - Default `--timeout` is `25` seconds (kept shorter than typical 30s harness command limits).
+   - While local control is enabled, Serein keeps up to 32 servers containing allowed conversations (or viewable servers under `allow_all`) subscribed on the Gateway for live message and thread delivery. Passing a parent channel or forum ID to `--channel` automatically watches existing and newly created threads inside it.
    - If `timed_out: true` (exit code `0`), no new message arrived; pass the returned `cursor` on the next call if waiting again.
    - On passive guild channels, multi-channel `wait` returns `kind: "passive_update"` with `message: null`; follow up with `serein-ctl messages <channel_id> --after <channel_cursor>` only for the channel you need to read.
 
@@ -68,7 +69,7 @@ Use `serein-ctl` to interact with a running Serein desktop client over its opt-i
    ```bash
    serein-ctl forward <from_channel_id> <message_id> --to <channel_id> [--timeout <secs>]
    ```
-   Both `<from_channel_id>` and `<channel_id>` must be in your Serein allowlist. Follows the same staging/direct-send setting as `send` (with no `@everyone`/`@here` expansion, since Discord forwards carry empty content and `allowed_mentions`).
+   Both `<from_channel_id>` and `<channel_id>` must be in your Serein allowlist (or covered by an allowed parent channel / `allow_all`). Follows the same staging/direct-send setting as `send` (with no `@everyone`/`@here` expansion, since Discord forwards carry empty content and `allowed_mentions`).
 
 8. **Create a thread**:
    ```bash
@@ -79,7 +80,7 @@ Use `serein-ctl` to interact with a running Serein desktop client over its opt-i
    # Private standalone thread (cannot be combined with --message):
    serein-ctl thread create <channel_id> --name "Internal triage" --private
    ```
-   Follows the same staging/direct-send setting as `send`. Newly created threads are added to the allowlist automatically if space remains under the 128-channel limit (`allowed: true` in the response for direct sends; staged threads show a toast in Serein after creation).
+   Follows the same staging/direct-send setting as `send`. Newly created threads automatically inherit access from their allowed parent channel without consuming an extra allowlist slot (`allowed: true` in the response for direct sends; staged threads show a toast in Serein after creation).
 
 ## Security & Safety Rules
 

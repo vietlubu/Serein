@@ -5,6 +5,8 @@ use crate::{Id, PreferenceEdit};
 #[derive(Clone, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct AgentControlPreferences {
+	#[serde(default)]
+	pub allow_all: bool,
 	pub allowed_channels: Vec<Id>,
 }
 
@@ -22,8 +24,33 @@ impl AgentControlPreferences {
 				.all(|(index, id)| id.0 != 0 && !self.allowed_channels[..index].contains(id))
 	}
 
-	pub fn allows(&self, channel: Id) -> bool {
+	pub fn set_allow_all(&mut self, allow_all: bool) -> bool {
+		if self.allow_all == allow_all {
+			false
+		} else {
+			self.allow_all = allow_all;
+			true
+		}
+	}
+
+	pub fn allows_direct(&self, channel: Id) -> bool {
 		channel.0 != 0 && self.allowed_channels.contains(&channel)
+	}
+
+	pub fn allows(&self, channel: Id) -> bool {
+		channel.0 != 0 && (self.allow_all || self.allowed_channels.contains(&channel))
+	}
+
+	pub fn allows_channel(&self, channel: &crate::Channel) -> bool {
+		if channel.id.0 == 0 {
+			return false;
+		}
+		self.allow_all
+			|| self.allowed_channels.contains(&channel.id)
+			|| (channel.is_thread()
+				&& channel
+					.parent_id
+					.is_some_and(|parent| parent.0 != 0 && self.allowed_channels.contains(&parent)))
 	}
 
 	pub fn set(&mut self, channel: Id, allowed: bool) -> PreferenceEdit {
@@ -39,12 +66,10 @@ impl AgentControlPreferences {
 			}
 			self.allowed_channels.push(channel);
 			PreferenceEdit::Changed
+		} else if self.forget(channel) {
+			PreferenceEdit::Changed
 		} else {
-			if self.forget(channel) {
-				PreferenceEdit::Changed
-			} else {
-				PreferenceEdit::Unchanged
-			}
+			PreferenceEdit::Unchanged
 		}
 	}
 
@@ -55,9 +80,10 @@ impl AgentControlPreferences {
 	}
 
 	pub fn clear(&mut self) -> bool {
-		if self.allowed_channels.is_empty() {
+		if !self.allow_all && self.allowed_channels.is_empty() {
 			false
 		} else {
+			self.allow_all = false;
 			self.allowed_channels.clear();
 			true
 		}
@@ -68,6 +94,28 @@ impl AgentControlPreferences {
 mod tests {
 	use super::*;
 
+	fn sample_channel(id: u64, kind: u8, parent_id: Option<u64>) -> crate::Channel {
+		crate::Channel {
+			icon: None,
+			last_message: None,
+			id: Id(id),
+			guild: Some(Id(1)),
+			parent_id: parent_id.map(Id),
+			position: 0,
+			name: "chan".into(),
+			kind,
+			recipients: Vec::new(),
+			owner: None,
+			member_list_id: None,
+			message_count: None,
+			user_limit: None,
+			bitrate: None,
+			topic: None,
+			slowmode: 0,
+			tags: None,
+		}
+	}
+
 	#[test]
 	fn allowlist_rejects_zero_and_duplicates_and_enforces_bound() {
 		let mut prefs = AgentControlPreferences::default();
@@ -76,7 +124,29 @@ mod tests {
 		assert_eq!(prefs.set(Id(42), true), PreferenceEdit::Changed);
 		assert_eq!(prefs.set(Id(42), true), PreferenceEdit::Unchanged);
 		assert!(prefs.allows(Id(42)));
+		assert!(prefs.allows_direct(Id(42)));
 		assert!(prefs.is_valid());
+
+		// Threads inherit access from allowed text/forum parent channels; non-thread channels
+		// under a category parent_id do not inherit.
+		let thread_in_text = sample_channel(100, 11, Some(42));
+		let forum_thread = sample_channel(101, 11, Some(42));
+		let sibling_channel = sample_channel(102, 0, Some(42));
+		assert!(prefs.allows_channel(&thread_in_text));
+		assert!(prefs.allows_channel(&forum_thread));
+		assert!(!prefs.allows_channel(&sibling_channel));
+		assert!(!prefs.allows_direct(Id(100)));
+
+		// allow_all enables every non-zero channel and clear() resets it.
+		assert!(prefs.set_allow_all(true));
+		assert!(!prefs.set_allow_all(true));
+		assert!(prefs.allows(Id(500)));
+		assert!(!prefs.allows_direct(Id(500)));
+		assert!(prefs.allows_channel(&sibling_channel));
+		assert!(!prefs.allows(Id(0)));
+		assert!(!prefs.allows_channel(&sample_channel(0, 0, None)));
+		assert!(prefs.set_allow_all(false));
+		assert!(!prefs.allows(Id(500)));
 
 		prefs.allowed_channels.push(Id(42));
 		assert!(!prefs.is_valid());
@@ -99,7 +169,10 @@ mod tests {
 		assert!(prefs.forget(Id(42)));
 		assert!(!prefs.forget(Id(42)));
 		assert!(!prefs.allows(Id(42)));
+		assert!(prefs.set_allow_all(true));
 		assert!(prefs.clear());
+		assert!(!prefs.allow_all);
+		assert!(prefs.allowed_channels.is_empty());
 		assert!(!prefs.clear());
 	}
 }
